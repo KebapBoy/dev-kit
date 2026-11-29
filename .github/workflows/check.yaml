@@ -1,11 +1,13 @@
-# Checks on every pull request and on every release tag (publish.yaml calls this workflow before it
-# publishes anything): formatting and shellcheck (just check), and the feature tests in every
-# scenario of test/dev-kit/scenarios.json (with Sysbox for the option docker). Not on every push to
-# main: dev-kit release runs just check before it tags, and a release is what gets published.
-# Start it by hand in the Actions tab (workflow_dispatch) to test main before a release.
+# Checks on every push of main, on every pull request and on every release tag (publish.yaml calls
+# this workflow before it publishes anything): formatting and shellcheck (just check), the tests of
+# dev-kit-host, and the feature tests in every scenario of test/dev-kit/scenarios.json (with Sysbox
+# for the option docker). The scenarios run only here: locally, just test-commands and
+# just test-host are enough (AGENTS.md, "Development").
 name: check
 
 on:
+    push:
+        branches: [main]
     pull_request:
     workflow_call:
     workflow_dispatch:
@@ -23,6 +25,14 @@ jobs:
             - name: Install just
               run: .github/install-just.sh
             - run: just check
+
+    test-host:
+        runs-on: ubuntu-24.04
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
+            - run: test/host.sh
 
     test:
         runs-on: ubuntu-24.04

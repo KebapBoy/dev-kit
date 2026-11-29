@@ -4,8 +4,9 @@
 shellcheck_image := "koalaman/shellcheck:v0.11.0"
 shfmt_image := "mvdan/shfmt:v3.12.0"
 actionlint_image := "rhysd/actionlint:1.7.12"
-scripts := "src/dev-kit/install.sh src/dev-kit/docker-init.sh src/dev-kit/bin/dev-kit src/dev-kit/lib host/dev-kit-host test/host.sh test/dev-kit .github/install-just.sh .github/install-sysbox.sh examples/php/docker/entrypoint.sh"
+scripts := "src/dev-kit/install.sh src/dev-kit/docker-init.sh src/dev-kit/bin/dev-kit src/dev-kit/lib host/dev-kit-host test/host.sh test/commands.sh test/dev-kit .github/install-just.sh .github/install-sysbox.sh examples/php/docker/entrypoint.sh"
 devcontainer_cli := "@devcontainers/cli@0.80.1"
+node_image := "node:24.22.3-bookworm-slim"
 
 # List the recipes
 default:
@@ -17,7 +18,7 @@ check: check-examples
     docker run --rm -v "$PWD:/mnt:ro" -w /mnt {{ shfmt_image }} -d -i 4 -bn -ci -sr {{ scripts }}
     docker run --rm -v "$PWD:/mnt:ro" -w /mnt {{ shellcheck_image }} -x \
         src/dev-kit/install.sh src/dev-kit/docker-init.sh src/dev-kit/bin/dev-kit \
-        src/dev-kit/lib/*.sh host/dev-kit-host test/host.sh test/dev-kit/*.sh .github/install-just.sh \
+        src/dev-kit/lib/*.sh host/dev-kit-host test/host.sh test/commands.sh test/dev-kit/*.sh .github/install-just.sh \
         .github/install-sysbox.sh examples/php/docker/entrypoint.sh
     docker run --rm -v "$PWD:/repo:ro" -w /repo {{ actionlint_image }}
 
@@ -32,12 +33,32 @@ check-examples:
         echo "$dir: compose files valid"
     done
 
-# Test dev-kit-host, then build the feature in every scenario of test/dev-kit/scenarios.json and
-# run its tests (the scenarios with the option docker need Sysbox on the host)
-test:
+# Everything: the commands, dev-kit-host and the feature in every scenario. The scenarios are slow
+# and the CI runs them on every push of main, so locally test-commands and test-host are enough
+# (see AGENTS.md, "Development")
+test: test-commands test-host test-feature
+
+# Test the commands (release, deploy, fork-sync, job) once, in a container with node and npm, about
+# a minute; the image dev-kit-test-commands stays for the next run
+test-commands:
     #!/usr/bin/env bash
     set -euo pipefail
+    docker build --quiet --tag dev-kit-test-commands - > /dev/null << 'EOF'
+    FROM {{ node_image }}
+    RUN apt-get update && apt-get install -y --no-install-recommends git openssl \
+        && rm -rf /var/lib/apt/lists/*
+    EOF
+    docker run --rm --network none -v "$PWD:/repo:ro" dev-kit-test-commands bash /repo/test/commands.sh
+
+# Test dev-kit-host against a throwaway repository, a few minutes
+test-host:
     test/host.sh
+
+# Build the feature in every scenario of test/dev-kit/scenarios.json and run its tests, which
+# include those of the commands (the scenarios with the option docker need Sysbox on the host)
+test-feature:
+    #!/usr/bin/env bash
+    set -euo pipefail
     # The devcontainer CLI runs in a container and starts the test containers through the host's
     # Docker, so the repository and its temp directory must have the same paths on both sides
     tmp=$(mktemp -d)

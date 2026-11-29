@@ -23,11 +23,12 @@ dev-kit holds what a family of small self-hosted projects shares: things that mu
 | `src/dev-kit/bin/dev-kit`                     | The `dev-kit` command: dispatches to `lib/<command>.sh` |
 | `src/dev-kit/lib/`                            | `common.sh` (helpers) and one file per command: `release.sh`, `deploy.sh`, `fork-sync.sh`, `job.sh` |
 | `host/dev-kit-host`                           | The host side of a devcontainer: `prepare` (CLAUDE.md copy, clone into the volume `<name>-workspace`, deploy key for fetching, warning when the repository's `devcontainer.json` or `Dockerfile` differs from the host's copy), `diff`, `show` (which repository files they compare depends on the layout that `prepare` records in the host folder's `layout`: root `Dockerfile`, a fork's `.devcontainer/Dockerfile`, or `.devcontainer/fork/`; a change of layout in the volume is refused until the host deletes `layout`), and `push` with confirmation (a branch that does not contain the remote one only with `--force`, never with `--yes`, never `main`, `master`, the default branch or a tag, and with `--force-with-lease` on what it showed), which for a release tag, or else `main`, shows how the files there differ from the host's copies and offers to take them over after the push (never with `--yes`, nothing with control characters or a difference over 200 lines) |
-| `test/host.sh`                                | Test of `dev-kit-host` against a throwaway repository (`just test`; volume and container `dev-kit-test-*`) |
+| `test/host.sh`                                | Test of `dev-kit-host` against a throwaway repository (`just test-host`; volume and container `dev-kit-test-*`) |
+| `test/commands.sh`                            | Runs the tests of the commands (`test/dev-kit/commands.sh`) once without building the feature, in the container of `just test-commands` (Node, so the tests of `package.json` run too) |
 | `test/dev-kit/`                               | Feature tests: `test.sh` and one script per scenario in `scenarios.json` (Debian, Alpine, without just, Docker under Sysbox with root and with a user without sudo as container user; every scenario keeps the user's UID with `updateRemoteUserUID: false`, so a run as root does not turn it into root); `commands.sh` tests the commands, `docker.sh` the option `docker`, both without network |
 | `examples/<stack>/`                           | Reference files for new repositories per stack (`node-sveltekit`, `python-uv`, `go`, `php`); `examples/README.md` explains them |
 | `config.example/`                             | Examples of what stays on the host: `claude-code/` (managed Claude Code settings and MCP servers, mounted at `/etc/claude-code`) and `deploy.env` (deploy settings of a repository) |
-| `.github/workflows/check.yaml`                | On pull requests, release tags (from `publish.yaml`) and by hand: `just check` and the feature tests |
+| `.github/workflows/check.yaml`                | On every push of `main`, on pull requests, release tags (from `publish.yaml`) and by hand: `just check`, `test/host.sh` and the feature tests in every scenario |
 | `.github/workflows/publish.yaml`              | On a tag `v<x.y.z>`: the checks of `check.yaml`, then publishes the feature to `ghcr.io/<owner>/dev-kit/dev-kit` with the version from the tag and creates the GitHub release |
 | `.github/install-just.sh`                     | Installs the just release of the feature in the workflows |
 | `.github/install-sysbox.sh`                   | Installs Sysbox (pinned, checksum verified) for the feature tests in the workflows |
@@ -44,11 +45,23 @@ Development needs only Docker and just: the tools run in containers with fixed v
 | ------------ | ---------------------------------------------------------------------------------------------- |
 | `just check` | shfmt and shellcheck on every script, actionlint on the workflows, the compose files of the examples |
 | `just fmt`   | Format every script with shfmt                                                                 |
-| `just test`  | Test `dev-kit-host`, build the feature in every test scenario and run its tests (uses the real `dev-kit-claude` volume; the tests only create and remove a file in it; removes the images the run builds; the scenarios with Docker need [Sysbox](https://github.com/nestybox/sysbox) on the host) |
+| `just test-commands` | Test the commands (`release`, `deploy`, `fork-sync`, `job`) once in a container with Node, about a minute (keeps the image `dev-kit-test-commands`) |
+| `just test-host` | Test `dev-kit-host` against a throwaway repository, a few minutes |
+| `just test-feature` | Build the feature in every test scenario and run its tests, which include those of the commands (uses the real `dev-kit-claude` volume; the tests only create and remove a file in it; removes the images the run builds; the scenarios with Docker need [Sysbox](https://github.com/nestybox/sysbox) on the host). Slow and heavy: the CI runs it on every push of `main`, so run it locally only to debug the feature itself |
+| `just test`  | All three |
+
+Which tests to run locally (the CI runs all of them after the push):
+
+| Changed                                                  | Run                        |
+| -------------------------------------------------------- | -------------------------- |
+| `src/dev-kit/bin/dev-kit`, `src/dev-kit/lib/`, `test/dev-kit/commands.sh` | `just test-commands` |
+| `host/dev-kit-host`, `test/host.sh`                      | `just test-host`           |
+| `src/dev-kit/install.sh`, `docker-init.sh`, `devcontainer-feature.json`, `test/dev-kit/` (scenarios) | nothing more locally; check the CI run of `main` after the push |
+| docs, examples, workflows                                | `just check` only          |
 
 ### Releasing
 
-dev-kit releases itself with its own command: `dev-kit release <x.y.z> -m <summary>` (version source `VERSION`), then `dev-kit release --push`. The tag starts `publish.yaml`, which runs the checks of `check.yaml` on the tag, checks that tag and `VERSION` match, writes the version into `devcontainer-feature.json` (it stays `0.0.0` in git), publishes the feature and creates a GitHub release with the changelog section of the version and a link to the package; repositories use it as `ghcr.io/kebapboy/dev-kit/dev-kit:<major>`. Published from this public repository, the package was public right away; should a new package be private, make it public once in its settings on GitHub. There is no approval step: only the owner pushes tags, from the host. `dev-kit release` runs `just check` before it tags; the feature tests run on the tag, so run `just test` before releasing a change to the feature or the commands (or start `check` by hand in the Actions tab). If the checks on the tag fail, nothing is published: fix it and release the next patch version.
+dev-kit releases itself with its own command: `dev-kit release <x.y.z> -m <summary>` (version source `VERSION`), then `dev-kit release --push`. The tag starts `publish.yaml`, which runs the checks of `check.yaml` on the tag, checks that tag and `VERSION` match, writes the version into `devcontainer-feature.json` (it stays `0.0.0` in git), publishes the feature and creates a GitHub release with the changelog section of the version and a link to the package; repositories use it as `ghcr.io/kebapboy/dev-kit/dev-kit:<major>`. Published from this public repository, the package was public right away; should a new package be private, make it public once in its settings on GitHub. There is no approval step: only the owner pushes tags, from the host. `dev-kit release` runs `just check` before it tags; all tests run in the CI on every push of `main` and again on the tag, so release only when the last CI run of `main` is green. If the checks on the tag fail, nothing is published: fix it and release the next patch version.
 
 ## Conventions
 
@@ -64,5 +77,5 @@ dev-kit releases itself with its own command: `dev-kit release <x.y.z> -m <summa
 
 1. Add the change to `CHANGELOG.md` ([Keep a Changelog](https://keepachangelog.com/en/1.1.0/)) under `## [Unreleased]`. A release turns that section into `## [x.y.z] - YYYY-MM-DD` under [Semantic Versioning](https://semver.org/spec/v2.0.0.html), sets `VERSION`, is committed as `chore: release x.y.z` and tagged `v<x.y.z>`. MAJOR for changes that need action from repositories using dev-kit, MINOR for new features, PATCH for fixes.
 2. Update `README.md` when features, requirements or configuration change, and this file when the layout or the conventions change.
-3. Check: `just check`, and `just test` for changes to the feature or the commands.
+3. Check: `just check`, and the tests for what changed (see [Development](#development)); the feature scenarios run in the CI.
 4. Commit messages follow [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/): `feat` (MINOR), `fix` (PATCH), `perf` (PATCH), `docs`, `refactor`, `test`, `ci` or `chore` (no release); `!` after the type plus a `BREAKING CHANGE:` footer for MAJOR. Imperative, lower-case subject up to 72 characters; the body says what changes for the user and why.
