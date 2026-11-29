@@ -64,7 +64,8 @@ push     Pushes branches and tags from the volume to the repository recorded by 
          only an agent that can sign, not push; this is the way out. When it pushes a release
          tag (v<x.y.z>), or else main (or master), it also shows how the copies here differ from
          the files there and, after the push, asks whether to take them over (--yes never takes
-         them over).
+         them over). Pushing a release tag also pushes the volume's other release tags that the
+         repository does not have yet.
 
 The repository's counterparts of the two copies are .devcontainer/devcontainer.json and the
 Dockerfile in its root. A fork, whose upstream has the Dockerfile in the root, keeps its own as
@@ -392,13 +393,21 @@ TAKE_OVER='
             exit 1
         fi
     done > /push/refs
-    timeout 600 git fetch --quiet --no-tags /src $(sed "s|.*|&:&|" /push/refs)
-    while read -r ref; do
+    # Pushing a release tag takes the volume'"'"'s other release tags along; show_new drops those
+    # the remote has already
+    : > /push/extra-tags
+    if grep -Eq "^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$" /push/refs; then
+        awk "\$2 ~ /^refs\/tags\/v[0-9]+\.[0-9]+\.[0-9]+\$/ {print \$2}" /push/volume-refs \
+            | grep -vxFf /push/refs > /push/extra-tags || :
+    fi
+    timeout 600 git fetch --quiet --no-tags /src \
+        $(cat /push/refs /push/extra-tags | sed "s|.*|&:&|")
+    for ref in $(cat /push/refs /push/extra-tags); do
         if [ "$(git cat-file -t "$ref^{}")" != commit ]; then
             echo "dev-kit-host: $ref does not point to a commit" >&2
             exit 1
         fi
-    done < /push/refs
+    done
 '
 
 # Shows everything the push would bring to the remote: every commit that is on no branch or tag
@@ -412,6 +421,10 @@ SHOW_NEW='
         echo "dev-kit-host: could not fetch from the repository" >&2
         exit 1
     fi
+    while read -r ref; do
+        git rev-parse -q --verify "refs/remotes/origin-tags/${ref#refs/tags/}" > /dev/null \
+            || echo "$ref" >> /push/refs
+    done < /push/extra-tags
     branches=$(grep "^refs/heads/" /push/refs || :)
     new() {
         count=$(git rev-list --count "$@")
