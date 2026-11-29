@@ -1,6 +1,6 @@
 # shellcheck shell=bash
-# dev-kit deploy: deploys the release on origin/main through the webhook of the repository's
-# Dockhand git stack and waits until the app reports the new version.
+# dev-kit deploy: deploys the release on origin/main (or DEPLOY_BRANCH) through the webhook of the
+# repository's Dockhand git stack and waits until the app reports the new version.
 
 DEPLOY_DEFAULT_CONFIG=/etc/dev-kit/deploy.env
 
@@ -8,12 +8,12 @@ deploy_usage() {
     cat << 'EOF'
 Usage: dev-kit deploy [--fork] [--config <file>]
 
-Deploys what is on origin/main:
-  1. checks that origin/main is a release: it carries a tag v<x.y.z> that is on origin too (--fork:
-     any commit, for forks, which deploy main without releases). This is a guardrail of the
-     command; the webhook itself deploys whatever main is.
+Deploys what is on origin/main (or the branch DEPLOY_BRANCH names):
+  1. checks that the branch on origin is a release: it carries a tag v<x.y.z> that is on origin
+     too (--fork: any commit, for forks, which deploy their branch without releases). This is a
+     guardrail of the command; the webhook itself deploys whatever the branch is.
   2. calls the webhook of the git stack (POST, signed with HMAC-SHA256 like a GitHub webhook);
-     the stack pulls main, builds and starts, and answers when it is done. If a proxy in front
+     the stack pulls the branch, builds and starts, and answers when it is done. If a proxy in front
      of Dockhand gives up waiting first (504 or 524, e.g. Cloudflare after 100 seconds),
      Dockhand keeps deploying: a release then counts as deployed once the health URL reports
      its version; without DEPLOY_HEALTH_URL, and for --fork, check the deploy in Dockhand.
@@ -23,6 +23,8 @@ Settings come from /etc/dev-kit/deploy.env (or --config, or $DEV_KIT_CONFIG), KE
   DEPLOY_WEBHOOK_URL     webhook of the stack, e.g. https://dockhand.example.com/api/git/stacks/1/webhook
   DEPLOY_WEBHOOK_SECRET  its secret
   DEPLOY_HEALTH_URL      optional: e.g. https://myapp.example.com/healthz
+  DEPLOY_BRANCH          optional: the branch the stack follows (default main), e.g. master for a fork
+                         whose upstream calls it so; it must be the stack's branch in Dockhand
   DEPLOY_TIMEOUT         optional: seconds for the deploy and for the health check (default 600);
                          at least 100 behind Cloudflare, so the proxy gives up before dev-kit does
   DEPLOY_RESOLVE         optional: host:port:address, several separated by commas. Both calls (webhook
@@ -56,20 +58,22 @@ cmd_deploy() {
     cd_repo_root
     deploy_load_config "$config"
 
+    local branch=$DEPLOY_BRANCH
     info "fetching origin"
-    git fetch --quiet --tags origin main || die "cannot fetch origin"
+    git fetch --quiet --tags origin "+refs/heads/$branch:refs/remotes/origin/$branch" \
+        || die "cannot fetch $branch from origin"
     local commit version="" tag
-    commit=$(git rev-parse origin/main)
+    commit=$(git rev-parse "refs/remotes/origin/$branch^{commit}")
     tag=$(git tag --points-at "$commit" --list 'v*' | sort -V | tail -n 1)
     if [[ "$fork" == true ]]; then
-        info "deploying origin/main at ${commit:0:7}"
+        info "deploying origin/$branch at ${commit:0:7}"
     else
         if [[ -z "$tag" ]] || ! is_version "${tag#v}"; then
-            die "origin/main (${commit:0:7}) is not a release: release and push first (forks: --fork)"
+            die "origin/$branch (${commit:0:7}) is not a release: release and push first (forks: --fork)"
         fi
-        deploy_require_remote_tag "$tag" "$commit"
+        deploy_require_remote_tag "$tag" "$commit" "$branch"
         version=${tag#v}
-        info "deploying $version (origin/main at ${commit:0:7})"
+        info "deploying $version (origin/$branch at ${commit:0:7})"
     fi
 
     deploy_call_webhook "$commit" "$version"
@@ -82,12 +86,12 @@ cmd_deploy() {
 
 # Fails unless tag $1 is on origin and points at commit $2 (a local tag is not a release)
 deploy_require_remote_tag() {
-    local tag=$1 commit=$2 refs remote_commit
+    local tag=$1 commit=$2 branch=$3 refs remote_commit
     refs=$(git ls-remote --tags origin "refs/tags/$tag" "refs/tags/$tag^{}") || die "cannot list the tags of origin"
     # An annotated tag is listed twice; the line with ^{} names its commit
     remote_commit=$(awk -v r="refs/tags/$tag^{}" '$2 == r { print $1 }' <<< "$refs")
     [[ -n "$remote_commit" ]] || remote_commit=$(awk -v r="refs/tags/$tag" '$2 == r { print $1 }' <<< "$refs")
-    [[ "$remote_commit" == "$commit" ]] || die "$tag is not on origin at ${commit:0:7}; push it with: dev-kit release --push (or on the host: dev-kit-host push <name> main $tag)"
+    [[ "$remote_commit" == "$commit" ]] || die "$tag is not on origin at ${commit:0:7}; push it with: dev-kit release --push (or on the host: dev-kit-host push <name> $branch $tag)"
 }
 
 # Reads the settings from KEY=VALUE lines (no shell: nothing in the file runs). Errors name the line
@@ -98,6 +102,7 @@ deploy_load_config() {
     DEPLOY_WEBHOOK_URL=""
     DEPLOY_WEBHOOK_SECRET=""
     DEPLOY_HEALTH_URL=""
+    DEPLOY_BRANCH=main
     DEPLOY_TIMEOUT=600
     DEPLOY_RESOLVE=""
     DEPLOY_RESOLVE_ARGS=()
@@ -114,7 +119,7 @@ deploy_load_config() {
             value=${BASH_REMATCH[1]}
         fi
         case "$key" in
-            DEPLOY_WEBHOOK_URL | DEPLOY_WEBHOOK_SECRET | DEPLOY_HEALTH_URL | DEPLOY_TIMEOUT | DEPLOY_RESOLVE)
+            DEPLOY_WEBHOOK_URL | DEPLOY_WEBHOOK_SECRET | DEPLOY_HEALTH_URL | DEPLOY_BRANCH | DEPLOY_TIMEOUT | DEPLOY_RESOLVE)
                 printf -v "$key" '%s' "$value"
                 ;;
             *) info "$file, line $number: ignoring unknown setting $key" ;;
@@ -126,6 +131,7 @@ deploy_load_config() {
     [[ -z "$DEPLOY_HEALTH_URL" || "$DEPLOY_HEALTH_URL" =~ ^https?:// ]] \
         || die "$file: DEPLOY_HEALTH_URL is not an http(s) URL"
     [[ "$DEPLOY_TIMEOUT" =~ ^[1-9][0-9]*$ ]] || die "$file: DEPLOY_TIMEOUT is not a number of seconds"
+    deploy_branch_ok "$DEPLOY_BRANCH" || die "$file: DEPLOY_BRANCH is not a plain branch name"
     if [[ -n "$DEPLOY_RESOLVE" ]]; then
         IFS=',' read -ra entries <<< "$DEPLOY_RESOLVE"
         for entry in "${entries[@]}"; do
@@ -148,6 +154,12 @@ deploy_load_config() {
     if [[ "$DEPLOY_HEALTH_URL" == http://* ]]; then
         info "warning: the health URL is plain http; anyone on the way can fake its answer"
     fi
+}
+
+# Succeeds if $1 is a branch name that git accepts and that needs no quoting: letters, digits and
+# . _ / - (it goes into git's command line and into the JSON body of the webhook)
+deploy_branch_ok() {
+    [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]] && git check-ref-format "refs/heads/$1"
 }
 
 # Succeeds if $1 is host:port:address for curl --resolve: a host name, a port from 1 to 65535 and an
@@ -214,14 +226,15 @@ deploy_hmac_sha256() {
     } | openssl dgst -sha256 -r | cut -c1-64
 }
 
-# Calls the webhook for commit $1 (release $2, empty for --fork) and fails unless the stack reports
+# Calls the webhook for commit $1 (release $2, empty for --fork) on DEPLOY_BRANCH (default main), named
+# in the body's ref like in a push event. It fails unless the stack reports
 # success, or a proxy gave up waiting and the health check can still tell: then it sets
 # DEPLOY_PROXY_TIMEOUT. The signature header goes to curl through a file descriptor, not its
 # command line: anyone who sees the signature can replay the request (the webhook has no replay
 # protection). curl waits up to DEPLOY_TIMEOUT for the answer, as long as the deploy may take.
 deploy_call_webhook() {
     local commit=$1 version=$2 body signature response status
-    body=$(printf '{"ref":"refs/heads/main","after":"%s","sender":"dev-kit"}' "$commit")
+    body=$(printf '{"ref":"refs/heads/%s","after":"%s","sender":"dev-kit"}' "${DEPLOY_BRANCH:-main}" "$commit")
     signature=$(printf '%s' "$body" | deploy_hmac_sha256 "$DEPLOY_WEBHOOK_SECRET")
     info "calling the webhook (Dockhand pulls, builds and starts the stack; this can take minutes)"
     response=$(curl --silent --show-error --max-time "$DEPLOY_TIMEOUT" ${DEPLOY_RESOLVE_ARGS[@]+"${DEPLOY_RESOLVE_ARGS[@]}"} \

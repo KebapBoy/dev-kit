@@ -217,6 +217,44 @@ test_deploy_refuses_unreleased() {
     (cd "$dir" && ! dev-kit deploy --config "$dir.env" 2> "$dir.err") && grep -q 'is not on origin' "$dir.err"
 }
 
+# DEPLOY_BRANCH: only plain branch names; deploy fetches that branch from origin and names it in the
+# webhook's ref
+test_deploy_branch() {
+    local dir remote bad
+    dir=$(mktemp -d)
+    for bad in -x 'a..b' 'a b' 'a"b' 'a\b' 'a.lock' 'a/' '/a' 'a//b' 'a@{1}' 'a~1' 'a:b'; do
+        printf 'DEPLOY_WEBHOOK_URL=https://dockhand.example.com/x\nDEPLOY_WEBHOOK_SECRET=x\nDEPLOY_BRANCH=%s\n' "$bad" > "$dir/deploy.env"
+        # shellcheck disable=SC2016 # expanded by lib_run
+        ! lib_run deploy 'deploy_load_config "$1"' "$dir/deploy.env" 2> "$dir/err" || return 1
+        grep -q 'DEPLOY_BRANCH is not a plain branch name' "$dir/err" || return 1
+    done
+    # shellcheck disable=SC2016 # expanded by lib_run
+    RESOLVE_DIR=$dir lib_run deploy '
+        curl() {
+            local previous=""
+            for arg in "$@"; do
+                [[ "$previous" != --data-binary ]] || printf "%s" "$arg" > "$RESOLVE_DIR/body"
+                previous=$arg
+            done
+            printf "{\"success\":true}\n200"
+        }
+        DEPLOY_WEBHOOK_URL=https://dockhand.example.com/webhook DEPLOY_WEBHOOK_SECRET=x DEPLOY_TIMEOUT=2
+        DEPLOY_RESOLVE_ARGS=()
+        printf "DEPLOY_WEBHOOK_URL=%s\nDEPLOY_WEBHOOK_SECRET=x\nDEPLOY_BRANCH=release/2.x\n" "$DEPLOY_WEBHOOK_URL" > "$RESOLVE_DIR/deploy.env"
+        deploy_load_config "$RESOLVE_DIR/deploy.env"
+        deploy_call_webhook 0123456 ""' > /dev/null 2>&1 || return 1
+    [[ "$(cat "$dir/body")" == '{"ref":"refs/heads/release/2.x","after":"0123456","sender":"dev-kit"}' ]] || return 1
+    # A repository that has only master on origin: deploy looks at origin/master, not main
+    remote=$(mktemp -d)
+    git init --quiet --bare "$remote"
+    dir=$(new_repo)
+    git -C "$dir" remote add origin "$remote"
+    commit_all "$dir"
+    git -C "$dir" push --quiet origin main:master
+    printf 'DEPLOY_WEBHOOK_URL=https://192.0.2.1/webhook\nDEPLOY_WEBHOOK_SECRET=x\nDEPLOY_BRANCH=master\n' > "$dir.env"
+    (cd "$dir" && ! dev-kit deploy --config "$dir.env" 2> "$dir.err") && grep -q 'origin/master (.*) is not a release' "$dir.err"
+}
+
 # A proxy's timeout (504, 524) is no failure if the health URL can tell: deploy then waits for the
 # version; without a health URL or a version it fails and points to Dockhand. Other errors fail.
 # curl is a stub: the webhook answers $WEBHOOK_STATUS, the health URL reports 1.2.0.
@@ -437,6 +475,7 @@ check "deploy: HMAC-SHA256 like openssl" test_deploy_hmac
 check "deploy: the settings are data, not code" test_deploy_config
 check "deploy: refuses an unreleased origin/main" test_deploy_refuses_unreleased
 check "deploy: DEPLOY_RESOLVE is validated and reaches both curl calls" test_deploy_resolve
+check "deploy: DEPLOY_BRANCH is validated, fetched and sent as the ref" test_deploy_branch
 check "deploy: a proxy timeout waits for the version or points to Dockhand" test_deploy_proxy_timeout
 check "fork-sync: releases, commits, clean and conflicting merges" test_fork_sync
 check "fork-sync: needs a remote upstream" test_fork_sync_needs_upstream
