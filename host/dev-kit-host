@@ -43,7 +43,7 @@ usage() {
 Usage: dev-kit-host prepare <name> <repository>
        dev-kit-host diff <name>
        dev-kit-host show [--raw] <name> devcontainer.json|Dockerfile
-       dev-kit-host push [--yes] <name> <branch or tag>...
+       dev-kit-host push [--yes | --force] <name> <branch or tag>...
 
 Run in the host folder of a devcontainer, which holds .devcontainer/devcontainer.json and
 .devcontainer/Dockerfile: copies of the repository's files that you have read.
@@ -65,7 +65,11 @@ push     Pushes branches and tags from the volume to the repository recorded by 
          tag (v<x.y.z>), or else main (or master), it also shows how the copies here differ from
          the files there and, after the push, asks whether to take them over (--yes never takes
          them over). Pushing a release tag also pushes the volume's other release tags that the
-         repository does not have yet.
+         repository does not have yet. A branch that does not contain the repository's branch
+         (it was rebased) is refused unless --force: then push shows the commits the branch
+         loses and replaces it only if the repository still has what it showed
+         (--force-with-lease). main, master, the repository's default branch and tags are never
+         replaced (nothing is when it names no default branch), and --force always asks.
 
 The repository's counterparts of the two copies are .devcontainer/devcontainer.json and the
 Dockerfile in its root. A fork, whose upstream has the Dockerfile in the root, keeps its own as
@@ -426,6 +430,33 @@ SHOW_NEW='
             || echo "$ref" >> /push/refs
     done < /push/extra-tags
     branches=$(grep "^refs/heads/" /push/refs || :)
+    # A branch that does not contain the remote one replaces it: only with --force, never main,
+    # master or the remote'"'"'s default branch. What the push replaces is recorded for its lease.
+    if ! heads=$(timeout 60 git ls-remote --symref "$1" HEAD); then
+        echo "dev-kit-host: could not read the default branch of the repository" >&2
+        exit 1
+    fi
+    default=$(printf "%s\n" "$heads" | awk "\$1 == \"ref:\" && \$3 == \"HEAD\" { sub(\"^refs/heads/\", \"\", \$2); print \$2 }")
+    : > /push/leases
+    for ref in $branches; do
+        branch=${ref#refs/heads/}
+        remote=$(git rev-parse -q --verify "refs/remotes/origin/$branch") || continue
+        ! git merge-base --is-ancestor "$remote" "$ref" || continue
+        if [ "$branch" = main ] || [ "$branch" = master ] || [ "$branch" = "$default" ]; then
+            echo "dev-kit-host: branch $branch does not contain the remote $branch (rebased?); it is never replaced (main, master and the default branch)" >&2
+            exit 1
+        fi
+        if [ "$DEV_KIT_FORCE" != true ]; then
+            echo "dev-kit-host: branch $branch does not contain the remote branch (rebased?); to replace it, push again with --force" >&2
+            exit 1
+        fi
+        # Without the default branch it could be the one replaced
+        if [ -z "$default" ]; then
+            echo "dev-kit-host: the repository names no default branch (HEAD), so branch $branch is not replaced" >&2
+            exit 1
+        fi
+        echo "--force-with-lease=$ref:$remote" >> /push/leases
+    done
     new() {
         count=$(git rev-list --count "$@")
         if [ "$count" -eq 0 ]; then
@@ -445,10 +476,15 @@ SHOW_NEW='
         case $ref in
             refs/heads/*)
                 branch=${ref#refs/heads/}
-                if git rev-parse -q --verify "refs/remotes/origin/$branch" > /dev/null; then
+                if ! git rev-parse -q --verify "refs/remotes/origin/$branch" > /dev/null; then
+                    echo "branch $branch (new on the remote):"
+                elif git merge-base --is-ancestor "refs/remotes/origin/$branch" "$ref"; then
                     echo "branch $branch:"
                 else
-                    echo "branch $branch (new on the remote):"
+                    echo "branch $branch REPLACES the branch on the remote (--force); it loses:"
+                    git log --date=short --format="    %h %<(60,trunc)%s %<(20,trunc)%an %ad" \
+                        "refs/remotes/origin/$branch" --not "$ref"
+                    echo "  and gets:"
                 fi
                 new "$ref" --not --remotes
                 ;;
@@ -462,6 +498,32 @@ SHOW_NEW='
                 ;;
         esac
     done < /push/refs | cut -c -150 | sed "s/ *$//"
+'
+
+# Pushes exactly what SHOW_NEW showed, atomically. The files with the refs and leases are on a
+# volume the git there could write, so every line is checked before it becomes an argument.
+# shellcheck disable=SC2016 # runs in the container
+PUSH='
+    set -e
+    if [ ! -f /push/leases ] || [ ! -s /push/refs ] \
+        || grep -Eq -e "^--force-with-lease=refs/heads/(main|master):" /push/leases \
+        || grep -Evx -e "--force-with-lease=refs/heads/[A-Za-z0-9][A-Za-z0-9._/-]*:[0-9a-f]{40}([0-9a-f]{24})?" /push/leases \
+        || grep -Evx -e "refs/(heads|tags)/[A-Za-z0-9][A-Za-z0-9._/-]*" /push/refs; then
+        echo "dev-kit-host: unexpected lines in the refs to push" >&2
+        exit 1
+    fi
+    timeout 600 git push --atomic $(cat /push/leases) "$1" $(sed "s|.*|&:&|" /push/refs)
+'
+
+# Prints the branches the push replaces (--force), one per line, from the leases SHOW_NEW wrote
+# shellcheck disable=SC2016 # runs in the container
+REPLACED='
+    set -e
+    if grep -Evx -e "--force-with-lease=refs/heads/[A-Za-z0-9][A-Za-z0-9._/-]*:[0-9a-f]{40}([0-9a-f]{24})?" /push/leases; then
+        echo "dev-kit-host: unexpected lines in the branches to replace" >&2
+        exit 1
+    fi
+    sed -E "s|^--force-with-lease=refs/heads/||; s|:[0-9a-f]+$||" /push/leases
 '
 
 # Prints a file of a pushed ref unchanged ($1 the full ref, $2 path, $3 at most that many bytes):
@@ -588,11 +650,16 @@ offer_copies() {
 }
 
 cmd_push() {
-    local yes=false
-    if [[ ${1:-} == --yes ]]; then
-        yes=true
+    local yes=false force=false
+    while [[ ${1:-} == --* ]]; do
+        case $1 in
+            --yes) yes=true ;;
+            --force) force=true ;;
+            *) fail "unknown option $1" ;;
+        esac
         shift
-    fi
+    done
+    ! $yes || ! $force || fail "--force replaces branches on the remote and always asks: leave out --yes"
     [[ $# -ge 2 ]] || {
         usage >&2
         exit 2
@@ -630,17 +697,31 @@ cmd_push() {
     # which no devcontainer can reach
     remote_access "$repository" rw
     echo "dev-kit-host: new in $repository:"
-    in_push "$push" "$SHOW_NEW" "${REMOTE_ARGS[@]}" -w /push/repo.git -- "$REMOTE_URL" \
+    in_push "$push" "$SHOW_NEW" -e "DEV_KIT_FORCE=$force" "${REMOTE_ARGS[@]}" -w /push/repo.git -- "$REMOTE_URL" \
         || fail "could not compare with $repository"
     compare_copies "$push"
 
+    # The branches --force replaces, once more right before the question: their commits above may
+    # have scrolled away. Every line was checked by name, so cat -v changes nothing here.
+    local replaced="" question="Push this to $repository?"
+    if $force; then
+        replaced=$(in_push "$push" "$REPLACED" --network none --) || fail "could not read the branches to replace"
+    fi
+    if [[ -n $replaced ]]; then
+        local branches
+        mapfile -t branches <<< "$replaced"
+        echo "dev-kit-host: --force REPLACES on the remote (the commits they lose are listed above):"
+        printf "  %s\n" "${branches[@]}"
+        question="Push this to $repository and REPLACE ${#branches[@]} branch(es) there?"
+    fi
+
     if ! $yes; then
         local answer
-        read -r -p "Push this to $repository? [y/N] " answer < /dev/tty || :
+        read -r -p "$question [y/N] " answer < /dev/tty || :
         [[ $answer == [yYjJ] ]] || fail "not pushed"
     fi
     # shellcheck disable=SC2016 # runs in the container
-    in_push "$push" 'timeout 600 git push --atomic "$1" $(sed "s|.*|&:&|" /push/refs)' \
+    in_push "$push" "$PUSH" \
         "${REMOTE_ARGS[@]}" -w /push/repo.git -- "$REMOTE_URL"
 
     offer_copies "$name" "$yes"

@@ -147,6 +147,77 @@ shows_all() {
         && ! grep -q 'on main' "$tmp/push.log"
 }
 check "push shows every new commit of a new branch, and none the remote has" shows_all
+# A rebased branch replaces the remote one only with --force, which always asks and shows what the
+# branch loses; main and the remote's default branch are never replaced, and the push fails if the remote changed after it showed it.
+# Runs push --force of $1 in a pseudo-terminal, runs $2 when the push question appears, then types y.
+forced() {
+    local pid
+    rm -f "$tmp/in"
+    mkfifo "$tmp/in"
+    script -qec "\"$script\" push --force dev-kit-test $1" /dev/null < "$tmp/in" > "$tmp/push.log" 2>&1 &
+    pid=$!
+    exec 3> "$tmp/in"
+    for _ in $(seq 240); do
+        grep -q 'Push this to' "$tmp/push.log" && break
+        kill -0 "$pid" 2> /dev/null || break
+        sleep 0.5
+    done
+    eval "$2"
+    (
+        trap '' PIPE
+        printf 'y\n' >&3
+    ) 2> /dev/null || :
+    exec 3>&-
+    wait "$pid"
+}
+in_volume "git checkout -q many && git reset -q --hard HEAD~2 && $commit --allow-empty -m 'many rebased' \
+    && git checkout -q main"
+refuses_rebased() {
+    ! "$script" push --yes dev-kit-test many > "$tmp/push.log" 2>&1 \
+        && grep -q 'branch many does not contain the remote branch (rebased?); to replace it, push again with --force' "$tmp/push.log" \
+        && [[ $(git -C "$repo" log -1 --format=%s many) == "many 25" ]]
+}
+check "push refuses a rebased branch without --force" refuses_rebased
+refuses_force_yes() {
+    ! "$script" push --yes --force dev-kit-test many > "$tmp/push.log" 2>&1 && grep -q 'always asks' "$tmp/push.log"
+}
+check "push refuses --force with --yes" refuses_force_yes
+lease_holds() {
+    ! forced many 'git -C "$repo" update-ref refs/heads/many refs/heads/many~1' \
+        && grep -q 'stale info' "$tmp/push.log" && [[ $(git -C "$repo" log -1 --format=%s many) == "many 24" ]]
+}
+check "push --force fails when the remote branch changed after it was shown" lease_holds
+never_default() {
+    git -C "$repo" symbolic-ref HEAD refs/heads/many
+    ! forced many : && grep -q 'branch many does not contain the remote many (rebased?); it is never replaced' "$tmp/push.log"
+}
+check "push --force never replaces the remote's default branch" never_default
+no_default() {
+    git -C "$repo" symbolic-ref HEAD refs/heads/unborn
+    ! forced many : && grep -q 'names no default branch (HEAD), so branch many is not replaced' "$tmp/push.log" \
+        && [[ $(git -C "$repo" log -1 --format=%s many) == "many 24" ]]
+}
+check "push --force replaces nothing when the remote names no default branch" no_default
+git -C "$repo" symbolic-ref HEAD refs/heads/main
+replaces() {
+    forced many : || {
+        cat "$tmp/push.log"
+        return 1
+    }
+    grep -q '^branch many REPLACES the branch on the remote (--force); it loses:' "$tmp/push.log" \
+        && grep -Eq '^    [0-9a-f]+ many 24 ' "$tmp/push.log" && ! grep -Eq 'many 23 ' "$tmp/push.log" \
+        && grep -Eq 'many rebased' "$tmp/push.log" \
+        && grep -A1 '^dev-kit-host: --force REPLACES on the remote' "$tmp/push.log" | tail -n 1 | grep -q '^  many' \
+        && grep -q 'and REPLACE 1 branch(es) there? \[y/N\]' "$tmp/push.log" \
+        && [[ $(git -C "$repo" log -1 --format=%s many) == "many rebased" ]]
+}
+check "push --force replaces a rebased branch and shows what it loses" replaces
+in_volume 'git rev-parse main > .git/saved-main && git update-ref refs/heads/main main~1'
+never_main() {
+    ! forced main : && grep -q 'branch main does not contain the remote main (rebased?); it is never replaced' "$tmp/push.log"
+}
+check "push --force never replaces main" never_main
+in_volume 'git update-ref refs/heads/main "$(cat .git/saved-main)" && rm .git/saved-main'
 refuses() {
     local setup=$1 ref=$2 message=$3
     in_volume "$setup"
