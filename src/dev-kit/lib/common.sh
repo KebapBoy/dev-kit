@@ -14,6 +14,12 @@ die() {
     exit 1
 }
 
+# Filters text from elsewhere for the terminal like info does: every byte outside printable ASCII
+# except the tab becomes ? (a letter such as ü shows as ??)
+sanitize_ascii() {
+    LC_ALL=C sed $'s/[^[:print:]\t]/?/g'
+}
+
 # Changes to the top directory of the git repository the command runs in
 cd_repo_root() {
     local root

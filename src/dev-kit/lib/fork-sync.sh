@@ -20,8 +20,8 @@ Nothing is merged and the working tree stays as it is. The last line is the resu
 --branch   upstream branch to compare with (default: upstream's default branch)
 --to       what to merge instead of upstream/<branch>, e.g. an upstream release tag (v1.2.0)
 
-Commit subjects and names come from upstream: control characters are removed before they are
-shown.
+Commit subjects and names come from upstream: every character outside printable ASCII (control
+characters, escape sequences, bidi overrides, but also letters such as ü) is shown as ?.
 EOF
 }
 
@@ -47,8 +47,8 @@ cmd_fork_sync() {
     done
 
     cd_repo_root
-    # Everything shown comes partly from upstream: no terminal control characters
-    fork_sync_report "$branch" "$target" | LC_ALL=C tr -d '\000-\010\013-\037\177'
+    # Everything shown comes partly from upstream: only printable ASCII reaches the terminal
+    fork_sync_report "$branch" "$target" | sanitize_ascii
 }
 
 fork_sync_report() {

@@ -472,6 +472,10 @@ test_fork_sync() {
     git -C "$upstream" commit --quiet --allow-empty -m "$(printf 'evil \033]52;c;eA==\a subject')"
     out=$(dev-kit fork-sync 2> /dev/null) || return 1
     grep -q 'evil .*subject' <<< "$out" && ! grep -q $'\033' <<< "$out" || return 1
+    # nor do 8-bit controls (CSI as U+009B) or bidi overrides (U+202E)
+    git -C "$upstream" commit --quiet --allow-empty -m "$(printf 'c1 \302\2332K \342\200\256 end')"
+    out=$(dev-kit fork-sync 2> /dev/null) || return 1
+    grep -q 'c1 ??2K ??? end' <<< "$out" && ! LC_ALL=C grep -q $'[\x80-\xff]' <<< "$out" || return 1
     # nothing was merged
     [[ -z "$(git status --porcelain)" ]] && ! git merge-base --is-ancestor refs/upstream-tags/v1.1.0 HEAD
     local status=$?
@@ -534,9 +538,10 @@ test_job_stale_pid() {
 
 test_job_control_characters() {
     local name="test-$$-ctl" out
-    dev-kit job start "$name" "printf 'a\\033]0;title\\007b\\n'" > /dev/null || return 1
+    dev-kit job start "$name" "printf 'a\\033]0;title\\007b\\n\\302\\2332Kc \\342\\234\\205\\n'" > /dev/null || return 1
     out=$(dev-kit job wait "$name" --max 10) || return 1
-    grep -q '^a\]0;titleb$' <<< "$out" && ! grep -q $'\033' <<< "$out"
+    grep -q '^a\]0;titleb$' <<< "$out" && ! grep -q $'\033' <<< "$out" \
+        && grep -qx $'?2Kc \xe2\x9c\x85' <<< "$out" && ! grep -q $'\xc2\x9b' <<< "$out"
 }
 
 test_job_refuses() {
@@ -548,6 +553,7 @@ test_job_refuses() {
 check "release: VERSION, changelog, commit and tag" test_release_version_file
 check "release: pyproject.toml without uv" test_release_pyproject
 check "release: pyproject.toml with CRLF and a comment after [project]" test_release_pyproject_crlf
+check "release: pyproject.toml with [project] in a multi-line string" test_release_pyproject_multiline_string
 check "release: npm version runs no scripts of the repository" test_release_npm_no_scripts
 check "release: a package.json node cannot read stops the release, one with a BOM does not" test_release_broken_package_json
 check "messages show control characters as ?" test_messages_control_characters
@@ -557,7 +563,6 @@ check "release: a package.json or pyproject.toml without a version is no source"
 check "release: refuses what it must not release" test_release_refuses
 check "release: --push pushes main and the tag" test_release_push
 check "deploy: HMAC-SHA256 like openssl" test_deploy_hmac
-check "release: pyproject.toml with [project] in a multi-line string" test_release_pyproject_multiline_string
 check "deploy: the settings are data, not code" test_deploy_config
 check "deploy: refuses an unreleased origin/main" test_deploy_refuses_unreleased
 check "deploy: DEPLOY_RESOLVE is validated and reaches both curl calls" test_deploy_resolve

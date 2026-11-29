@@ -102,9 +102,15 @@ job_exit_code() {
 }
 
 # The last $2 lines of the log without control characters: the log may come from code that a
-# container controls, and must not reach the terminal as escape sequences
+# container controls, and must not reach the terminal as escape sequences. Other UTF-8 text (build
+# output with symbols, umlauts) stays; the 8-bit controls U+0080 to U+009F, which a terminal can
+# take for an escape sequence, are shown as ?.
 job_tail() {
-    tail -n "$2" "$1.log" 2> /dev/null | LC_ALL=C tr -d '\000-\010\013-\037\177'
+    local LC_ALL=C line c1=$'\xc2'[$'\x80'-$'\x9f']
+    tail -n "$2" "$1.log" 2> /dev/null | LC_ALL=C tr -d '\000-\010\013-\037\177' \
+        | while IFS= read -r line || [[ -n $line ]]; do
+            printf '%s\n' "${line//$c1/?}"
+        done
 }
 
 # Seconds from start to end, or to now while the job runs
