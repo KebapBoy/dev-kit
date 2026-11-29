@@ -187,7 +187,15 @@ remote_access() {
         [[ -d $repository ]] || fail "no repository at $repository"
         local bind="type=bind,src=$repository,dst=/origin"
         [[ $mode == rw ]] || bind+=",readonly"
-        REMOTE_ARGS=(--network none --mount "$bind")
+        # The repository belongs to the host's user, git in the container runs with UID 1000: when
+        # they differ, git refuses a repository of another owner unless a global configuration
+        # names it safe (one in the repository does not count). GIT_CONFIG_GLOBAL, unlike
+        # GIT_CONFIG_COUNT, also reaches the receive-pack of a push to it.
+        printf '[safe]\n\tdirectory = /origin\n' > "$WORK_DIR/gitconfig-origin"
+        chmod 644 "$WORK_DIR/gitconfig-origin"
+        REMOTE_ARGS=(--network none --mount "$bind"
+            --mount "type=bind,src=$WORK_DIR/gitconfig-origin,dst=/run/gitconfig,readonly"
+            -e GIT_CONFIG_GLOBAL=/run/gitconfig)
         REMOTE_URL=/origin
         return
     fi

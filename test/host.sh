@@ -67,6 +67,10 @@ git -C "$src" init -q -b main
 git -C "$src" add -A
 git -C "$src" -c user.name=test -c user.email=test@example.com -c commit.gpgsign=false commit -qm test
 git clone -q --bare "$src" "$repo"
+# The containers push as UID 1000, which need not be the user running the tests (on a CI runner it
+# is 1001): both may write to the repository and to what the other creates in it
+git -C "$repo" config core.sharedRepository 0777
+chmod -R a+rwX "$repo"
 cp "$src/.devcontainer/devcontainer.json" "$tmp/host/.devcontainer/devcontainer.json"
 cp "$src/Dockerfile" "$tmp/host/.devcontainer/Dockerfile"
 cd "$tmp/host"

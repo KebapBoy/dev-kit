@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `dev-kit-host` works with a repository on a local path that belongs to a user whose UID is not 1000: git in its containers (UID 1000) refused such a repository as of "dubious ownership". A push to it still needs write access for UID 1000, for example a shared repository (`core.sharedRepository`).
 - The Python/uv example's image no longer carries the OCI labels of the uv base image (uv's description, license, revision and build date): it sets each of them itself.
 - `dev-kit release` sets the version in `package.json` with `npm version --ignore-scripts`, so the repository's `preversion` and `version` scripts no longer run.
 - `dev-kit release` stops when node cannot read `package.json` instead of skipping it as no version source, and finds the `[project]` table of a `pyproject.toml` with CRLF line ends or a comment after the header (keeping the line ends when it sets the version), but not one inside a multi-line string.
