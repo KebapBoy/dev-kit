@@ -133,18 +133,38 @@ release_version_source() {
 }
 
 # True if package.json has a top-level "version"; without node, any "version" key counts, so a
-# real version source is never missed (reading it needs node anyway)
+# real version source is never missed (reading it needs node anyway). A package.json node cannot
+# read fails the release instead of being skipped.
 release_package_json_has_version() {
     if command -v node > /dev/null; then
-        node -e 'process.exit(typeof require("./package.json").version === "string" ? 0 : 1)' 2> /dev/null
+        local status=0
+        node -e '
+            let p
+            try {
+                // Without a byte order mark, which require and npm accept
+                p = JSON.parse(require("fs").readFileSync("package.json", "utf8").replace(/^\uFEFF/, ""))
+            } catch (e) {
+                console.error("dev-kit: package.json: " + e.message)
+                process.exit(2)
+            }
+            process.exit(p !== null && typeof p.version === "string" ? 0 : 1)
+        ' || status=$?
+        [[ $status -ne 2 ]] || die "package.json cannot be read; fix it before a release"
+        return "$status"
     else
         grep -q '"version"[[:space:]]*:' package.json
     fi
 }
 
+# The awk that tracks whether a line of pyproject.toml is in the [project] table (p), whether it
+# starts inside a multi-line string (s: after an odd number of """ or '''), and gives the line
+# without a CR at its end (l); a table header may have spaces and a comment after it
+# shellcheck disable=SC2016 # awk code
+RELEASE_PYPROJECT_AWK='{ l = $0; sub(/\r$/, "", l); s = m; t = l; if (gsub(/"""|\047\047\047/, "", t) % 2) m = !m } !s && l ~ /^\[/ { h = l; sub(/[ \t]*#.*$/, "", h); sub(/[ \t]+$/, "", h); p = (h == "[project]") }'
+
 # True if the [project] table of pyproject.toml has a version, or declares it dynamic
 release_pyproject_has_version() {
-    awk '/^\[/ { p = ($0 == "[project]") } p && (/^version *=/ || /^dynamic *=.*"version"/) { found = 1 } END { exit !found }' pyproject.toml
+    awk "$RELEASE_PYPROJECT_AWK"' p && !s && (l ~ /^version *=/ || l ~ /^dynamic *=.*"version"/) { found = 1 } END { exit !found }' pyproject.toml
 }
 
 release_read_version() {
@@ -159,7 +179,7 @@ release_read_version() {
         pyproject.toml)
             grep -Eq '^dynamic *=.*"version"' pyproject.toml && die "pyproject.toml: the version is dynamic"
             # version = "..." in the [project] table
-            awk '/^\[/ { p = ($0 == "[project]") } p && /^version *= *"/ { sub(/^version *= *"/, ""); sub(/".*/, ""); print; exit }' pyproject.toml
+            awk "$RELEASE_PYPROJECT_AWK"' p && !s && l ~ /^version *= *"/ { sub(/^version *= *"/, "", l); sub(/".*/, "", l); print l; exit }' pyproject.toml
             ;;
         *)
             release_go_versions "$1" | head -n 1
@@ -183,7 +203,8 @@ release_write_version() {
             ;;
         package.json)
             command -v npm > /dev/null || die "package.json: npm is needed to set the version"
-            npm version "$version" --no-git-tag-version > /dev/null
+            # --ignore-scripts: the repository's preversion and version scripts do not run
+            npm version "$version" --no-git-tag-version --ignore-scripts > /dev/null
             ;;
         pyproject.toml)
             if command -v uv > /dev/null; then
@@ -192,7 +213,7 @@ release_write_version() {
                 [[ ! -f uv.lock ]] || die "pyproject.toml: uv is needed to update uv.lock too"
                 local tmp
                 tmp=$(mktemp)
-                awk -v v="$version" '/^\[/ { p = ($0 == "[project]") } p && !done && /^version *= *"/ { sub(/"[^"]*"/, "\"" v "\""); done = 1 } { print }' pyproject.toml > "$tmp"
+                awk -v v="$version" "$RELEASE_PYPROJECT_AWK"' p && !s && !done && l ~ /^version *= *"/ { sub(/"[^"]*"/, "\"" v "\""); done = 1 } { print }' pyproject.toml > "$tmp"
                 cat "$tmp" > pyproject.toml
                 rm -f "$tmp"
             fi

@@ -87,6 +87,72 @@ test_release_top_level_wins() {
     [[ "$(cat "$dir/VERSION")" == 0.2.0 ]] && grep -q '"0.1.0"' "$dir/examples/go/version.go"
 }
 
+# A pyproject.toml with CRLF line ends and a comment after the table header is read and written
+# without losing its line ends
+test_release_pyproject_crlf() {
+    local dir
+    dir=$(new_repo)
+    printf '[project]  # the app\r\nname = "myapp"\r\nversion = "0.1.0"\r\n\r\n[tool.other]\r\nversion = "9.9.9"\r\n' > "$dir/pyproject.toml"
+    commit_all "$dir"
+    (cd "$dir" && dev-kit release 0.2.0 -m "Something new" --no-check) || return 1
+    grep -q $'^version = "0.2.0"\r$' "$dir/pyproject.toml" && grep -q $'^version = "9.9.9"\r$' "$dir/pyproject.toml"
+}
+
+# A [project] table or version inside a multi-line string is text, not the version source
+test_release_pyproject_multiline_string() {
+    local dir
+    dir=$(new_repo)
+    cat > "$dir/pyproject.toml" << 'EOF'
+[tool.x]
+doc = """
+[project]
+version = "0.0.1"
+"""
+other = '''
+[project]
+'''
+
+[project]
+name = "myapp"
+version = "2.0.0"
+EOF
+    commit_all "$dir"
+    (cd "$dir" && dev-kit release 2.1.0 -m "Something new" --no-check) || return 1
+    grep -q '^version = "0.0.1"$' "$dir/pyproject.toml" && grep -q '^version = "2.1.0"$' "$dir/pyproject.toml"
+}
+
+# npm version runs none of the repository's scripts (preversion, version); needs node and npm,
+# which the feature does not install, so it passes without them
+test_release_npm_no_scripts() {
+    command -v npm > /dev/null || return 0
+    local dir
+    dir=$(new_repo)
+    printf '{\n    "name": "myapp",\n    "version": "0.1.0",\n    "scripts": {\n        "preversion": "touch ran",\n        "version": "touch ran"\n    }\n}\n' > "$dir/package.json"
+    commit_all "$dir"
+    (cd "$dir" && dev-kit release 0.2.0 -m "Something new" --no-check) || return 1
+    [[ ! -e "$dir/ran" ]] && grep -q '"version": "0.2.0"' "$dir/package.json"
+}
+
+# A package.json node cannot read stops the release instead of being skipped as no source; needs
+# node, which the feature does not install, so it passes without it
+test_release_broken_package_json() {
+    command -v node > /dev/null || return 0
+    local dir out
+    dir=$(new_repo)
+    echo 0.1.0 > "$dir/VERSION"
+    printf '{ "name": "myapp", }\n' > "$dir/package.json"
+    commit_all "$dir"
+    out=$(cd "$dir" && dev-kit release 0.2.0 -m "Something new" --no-check 2>&1) && return 1
+    [[ "$out" == *"package.json cannot be read"* && -z "$(git -C "$dir" tag)" ]] || return 1
+    # A byte order mark is no reason to stop (node's require and npm accept it)
+    dir=$(new_repo)
+    printf '\357\273\277{ "name": "myapp", "version": "0.1.0" }\n' > "$dir/package.json"
+    commit_all "$dir"
+    (cd "$dir" && dev-kit release 0.2.0 -m "Something new" --no-check) || return 1
+    # npm writes a package.json of one line back without spaces
+    grep -q '"version": *"0.2.0"' "$dir/package.json"
+}
+
 # A package.json or pyproject.toml with only development tools (no version) is no second source
 test_release_tools_manifest_no_source() {
     local dir
@@ -466,12 +532,16 @@ test_job_refuses() {
 
 check "release: VERSION, changelog, commit and tag" test_release_version_file
 check "release: pyproject.toml without uv" test_release_pyproject
+check "release: pyproject.toml with CRLF and a comment after [project]" test_release_pyproject_crlf
+check "release: npm version runs no scripts of the repository" test_release_npm_no_scripts
+check "release: a package.json node cannot read stops the release, one with a BOM does not" test_release_broken_package_json
 check "release: version.go" test_release_version_go
 check "release: a top-level source wins over version.go" test_release_top_level_wins
 check "release: a package.json or pyproject.toml without a version is no source" test_release_tools_manifest_no_source
 check "release: refuses what it must not release" test_release_refuses
 check "release: --push pushes main and the tag" test_release_push
 check "deploy: HMAC-SHA256 like openssl" test_deploy_hmac
+check "release: pyproject.toml with [project] in a multi-line string" test_release_pyproject_multiline_string
 check "deploy: the settings are data, not code" test_deploy_config
 check "deploy: refuses an unreleased origin/main" test_deploy_refuses_unreleased
 check "deploy: DEPLOY_RESOLVE is validated and reaches both curl calls" test_deploy_resolve
