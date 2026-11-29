@@ -1,12 +1,12 @@
-import prettier from 'eslint-config-prettier'
-import path from 'node:path'
-import js from '@eslint/js'
-import svelte from 'eslint-plugin-svelte'
-import { defineConfig, includeIgnoreFile } from 'eslint/config'
-import globals from 'globals'
-import ts from 'typescript-eslint'
+import prettier from "eslint-config-prettier"
+import path from "node:path"
+import js from "@eslint/js"
+import svelte from "eslint-plugin-svelte"
+import { defineConfig, includeIgnoreFile } from "eslint/config"
+import globals from "globals"
+import ts from "typescript-eslint"
 
-const gitignorePath = path.resolve(import.meta.dirname, '.gitignore')
+const gitignorePath = path.resolve(import.meta.dirname, ".gitignore")
 
 export default defineConfig(
     includeIgnoreFile(gitignorePath),
@@ -18,16 +18,16 @@ export default defineConfig(
     {
         languageOptions: { globals: { ...globals.browser, ...globals.node } },
         // TypeScript checks undefined names itself
-        rules: { 'no-undef': 'off' }
+        rules: { "no-undef": "off" },
     },
     {
-        files: ['**/*.svelte', '**/*.svelte.ts', '**/*.svelte.js'],
+        files: ["**/*.svelte", "**/*.svelte.ts", "**/*.svelte.js"],
         languageOptions: {
             parserOptions: {
                 projectService: true,
-                extraFileExtensions: ['.svelte'],
-                parser: ts.parser
-            }
-        }
-    }
+                extraFileExtensions: [".svelte"],
+                parser: ts.parser,
+            },
+        },
+    },
 )
