@@ -54,17 +54,18 @@ esac
 
 # git and ssh-keygen (SSH-signed commits through the forwarded agent), curl for the installers and
 # for deploy, openssl for the webhook signature, ripgrep for Claude Code (USE_BUILTIN_RIPGREP=0,
-# so it works the same on glibc and musl), bash for the dev-kit command
+# so it works the same on glibc and musl), jq for reading JSON such as lockfiles in a shell, bash
+# for the dev-kit command
 if command -v apt-get > /dev/null; then
     export DEBIAN_FRONTEND=noninteractive
     apt-get update
     apt-get install -y --no-install-recommends bash ca-certificates curl git openssh-client \
-        openssl ripgrep
+        jq openssl ripgrep
     rm -rf /var/lib/apt/lists/*
 elif command -v apk > /dev/null; then
     # libgcc and libstdc++: the musl build of Claude Code needs them
-    apk add --no-cache bash ca-certificates curl git libgcc libstdc++ openssh-client openssl \
-        ripgrep
+    apk add --no-cache bash ca-certificates curl git libgcc libstdc++ jq openssh-client \
+        openssl ripgrep
 else
     fail "needs apt-get or apk"
 fi

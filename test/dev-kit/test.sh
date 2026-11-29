@@ -12,6 +12,7 @@ check "git runs" git --version
 check "ssh-keygen exists" bash -c "command -v ssh-keygen"
 check "openssl runs" openssl version
 check "ripgrep runs" rg --version
+check "jq runs" jq --version
 check "dev-kit shows its help" bash -c "dev-kit help | grep -q 'Usage: dev-kit'"
 check "dev-kit knows its version" bash -c "dev-kit version | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'"
 check "CLAUDE_CONFIG_DIR is set" test "$CLAUDE_CONFIG_DIR" = /var/lib/dev-kit/claude

@@ -20,7 +20,7 @@ It installs:
 
 - **Claude Code** with the native installer (it updates itself), for the container's remote user, plus the VS Code extension `anthropic.claude-code`.
 - **git** and **openssh-client**: `ssh-keygen` signs commits with the SSH key of the agent VS Code forwards into the container.
-- **just** (a pinned release, checksum verified), **curl**, **openssl** and **ripgrep**.
+- **just** (a pinned release, checksum verified), **curl**, **openssl**, **ripgrep** and **jq**.
 - With the option `docker`: **Docker Engine, CLI, Buildx and Compose** (see [Docker inside the devcontainer](#docker-inside-the-devcontainer)).
 
 It works on Debian- and Alpine-based images.
