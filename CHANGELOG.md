@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The Python/uv example's image no longer carries the OCI labels of the uv base image (uv's description, license, revision and build date): it sets each of them itself.
 - `dev-kit release` sets the version in `package.json` with `npm version --ignore-scripts`, so the repository's `preversion` and `version` scripts no longer run.
 - `dev-kit release` stops when node cannot read `package.json` instead of skipping it as no version source, and finds the `[project]` table of a `pyproject.toml` with CRLF line ends or a comment after the header (keeping the line ends when it sets the version), but not one inside a multi-line string.
 - The messages of `dev-kit` show every character outside printable ASCII, such as an escape sequence, a line break, an 8-bit control character or a bidi override in a webhook's or health URL's answer, as `?`, so such an answer cannot change the terminal or fake a line of its own.

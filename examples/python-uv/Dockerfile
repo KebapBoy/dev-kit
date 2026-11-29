@@ -20,11 +20,18 @@ ENV UV_PROJECT_ENVIRONMENT=/home/dev/.venv
 USER dev
 
 # The app: user myapp (UID 1000), state in /data. VERSION labels the image when a build sets it
-# (CI); the app itself reports the version from its package metadata at /healthz.
+# (CI); the app itself reports the version from its package metadata at /healthz. The uv image
+# brings OCI labels of its own (uv's description, license, revision, date): each is set here, so
+# none of them describes this image wrongly.
 FROM base AS app
 ARG VERSION=dev
 LABEL org.opencontainers.image.title=myapp \
+    org.opencontainers.image.description="" \
     org.opencontainers.image.source=https://github.com/example/myapp \
+    org.opencontainers.image.url=https://github.com/example/myapp \
+    org.opencontainers.image.licenses="" \
+    org.opencontainers.image.revision="" \
+    org.opencontainers.image.created="" \
     org.opencontainers.image.version=$VERSION
 RUN useradd --uid 1000 --no-create-home --shell /usr/sbin/nologin myapp \
     && mkdir /data \
