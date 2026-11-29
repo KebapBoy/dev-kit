@@ -1,12 +1,16 @@
 # shellcheck shell=bash
 # Helpers shared by the dev-kit commands (sourced, not run)
 
+# Messages can carry text from elsewhere (a webhook's or health URL's answer, a file name), so every
+# byte outside printable ASCII is shown as ?: escape sequences, line breaks, 8-bit control
+# characters and bidi overrides alike (in the C locale, whatever the locale of the container)
 info() {
-    printf 'dev-kit: %s\n' "$*" >&2
+    local LC_ALL=C message="$*"
+    printf 'dev-kit: %s\n' "${message//[^[:print:]]/?}" >&2
 }
 
 die() {
-    printf 'dev-kit: %s\n' "$*" >&2
+    info "$@"
     exit 1
 }
 

@@ -153,6 +153,21 @@ test_release_broken_package_json() {
     grep -q '"version": *"0.2.0"' "$dir/package.json"
 }
 
+# Messages show control characters (escape sequences, line breaks) of text from elsewhere as ?
+test_messages_control_characters() {
+    local out
+    # shellcheck disable=SC2016 # expanded by lib_run
+    out=$(lib_run release 'info "$1"' "$(printf 'a\033[31mb\nc\td')" 2>&1) || return 1
+    [[ "$out" == "dev-kit: a?[31mb?c?d" ]] || return 1
+    # shellcheck disable=SC2016 # expanded by lib_run
+    out=$(lib_run release 'die "$1"' "$(printf 'x\033]0;title\007y')" 2>&1) && return 1
+    [[ "$out" == "dev-kit: x?]0;title?y" ]] || return 1
+    # 8-bit controls (CSI as U+009B) and bidi overrides (U+202E) too, in any locale
+    # shellcheck disable=SC2016 # expanded by lib_run
+    out=$(LC_ALL=C.UTF-8 lib_run release 'info "$1"' "$(printf 'a\302\2332Kb\342\200\256c')" 2>&1) || return 1
+    [[ "$out" == "dev-kit: a??2Kb???c" ]]
+}
+
 # A package.json or pyproject.toml with only development tools (no version) is no second source
 test_release_tools_manifest_no_source() {
     local dir
@@ -535,6 +550,7 @@ check "release: pyproject.toml without uv" test_release_pyproject
 check "release: pyproject.toml with CRLF and a comment after [project]" test_release_pyproject_crlf
 check "release: npm version runs no scripts of the repository" test_release_npm_no_scripts
 check "release: a package.json node cannot read stops the release, one with a BOM does not" test_release_broken_package_json
+check "messages show control characters as ?" test_messages_control_characters
 check "release: version.go" test_release_version_go
 check "release: a top-level source wins over version.go" test_release_top_level_wins
 check "release: a package.json or pyproject.toml without a version is no source" test_release_tools_manifest_no_source
