@@ -13,11 +13,15 @@ RUN uv sync --locked --no-dev --no-editable
 
 # Devcontainer: the same Python and uv with user dev (UID 1000). Claude Code, git, just and dev-kit
 # come from the dev-kit feature (.devcontainer/devcontainer.json). The environment lives outside
-# the workspace (UV_PROJECT_ENVIRONMENT), so a .venv from elsewhere never gets in the way.
+# the workspace (UV_PROJECT_ENVIRONMENT), so a .venv from elsewhere never gets in the way. It
+# exists, empty, from the start: the Python extension of VS Code looks for the interpreter when it
+# starts and does not look again, so Run and Debug would find none after just install had created
+# it. just install (uv sync) fills it.
 FROM base AS dev
 RUN useradd --create-home --uid 1000 --shell /bin/bash dev
 ENV UV_PROJECT_ENVIRONMENT=/home/dev/.venv
 USER dev
+RUN uv venv /home/dev/.venv
 
 # The app: user myapp (UID 1000), state in /data. VERSION labels the image when a build sets it
 # (CI); the app itself reports the version from its package metadata at /healthz. The uv image

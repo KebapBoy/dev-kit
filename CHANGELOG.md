@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Run and Debug (F5) of the Python/uv example starts the app in a freshly built devcontainer. The Python extension of VS Code looks for the interpreter `/home/dev/.venv/bin/python` only once, when VS Code starts, and the environment came into being only later with `just install`, so the debugger found no Python, a second F5 failed the same way, and Pylance and the test view found no interpreter until a reload of the window. The stage `dev` of the `Dockerfile` now creates the empty environment (`RUN uv venv /home/dev/.venv` after `USER dev`), which `just install` fills as before. Repositories that follow the example: add that line to the `Dockerfile` (also to the host's copy in `~/.config/dev-kit/<repository>/.devcontainer/`) and rebuild the devcontainer.
+
 ## [1.1.0] - 2026-11-30
 
 ### Added
