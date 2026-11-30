@@ -185,6 +185,9 @@ remote_access() {
     REMOTE_URL=$repository
     if [[ $repository == /* ]]; then
         [[ -d $repository ]] || fail "no repository at $repository"
+        # --mount parses its value as CSV: a comma or quote in a path could add options
+        [[ $repository$WORK_DIR != *[,\"$'\n']* ]] \
+            || fail "a local repository path (or TMPDIR) must not contain a comma, quote or line break"
         local bind="type=bind,src=$repository,dst=/origin"
         [[ $mode == rw ]] || bind+=",readonly"
         # The repository belongs to the host's user, git in the container runs with UID 1000: when
@@ -702,8 +705,8 @@ cmd_push() {
         || fail "could not take the refs over from the volume"
 
     # What is new against the remote; the push sends exactly what was shown, from the push volume,
-    # which no devcontainer can reach
-    remote_access "$repository" rw
+    # which no devcontainer can reach. A local repository is writable only for the push itself.
+    remote_access "$repository"
     echo "dev-kit-host: new in $repository:"
     in_push "$push" "$SHOW_NEW" -e "DEV_KIT_FORCE=$force" "${REMOTE_ARGS[@]}" -w /push/repo.git -- "$REMOTE_URL" \
         || fail "could not compare with $repository"
@@ -728,6 +731,7 @@ cmd_push() {
         read -r -p "$question [y/N] " answer < /dev/tty || :
         [[ $answer == [yYjJ] ]] || fail "not pushed"
     fi
+    remote_access "$repository" rw
     # shellcheck disable=SC2016 # runs in the container
     in_push "$push" "$PUSH" \
         "${REMOTE_ARGS[@]}" -w /push/repo.git -- "$REMOTE_URL"
