@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-11-30
+
 ### Added
 
 - The feature installs `jq`, so Claude Code and scripts in the devcontainer can read JSON such as `package-lock.json` or an API response without a tool of the project's own.
