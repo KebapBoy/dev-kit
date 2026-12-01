@@ -9,6 +9,10 @@
 # throwaway containers that touch the volume get no new privileges (a setuid program left in the
 # volume stays without effect), no capabilities (only the one that hands an empty volume to the
 # devcontainer user keeps CAP_CHOWN) and, except for cloning, no network.
+#
+# push --sbx takes the branches and tags from a Docker Sandbox instead (sbx, experimental): git in
+# the sandbox writes them as a bundle, and only its bytes reach the host, into the same kind of
+# throwaway container that takes them over from a volume.
 set -euo pipefail
 
 # git for the throwaway containers (alpine/git, pinned by digest)
@@ -24,6 +28,9 @@ MAX_BYTES=1048576
 MAX_SECONDS=20
 # A longer difference of a release's devcontainer files is not offered for taking over
 MAX_DIFF_LINES=200
+# push --sbx: where the sandbox <name> has the repository, and the largest bundle taken from it
+SBX_WORKSPACE=/home/agent/workspace
+MAX_BUNDLE_BYTES=536870912
 
 # ssh needs a user name for the UID it runs as, which the image does not have
 WORK_DIR=$(mktemp -d)
@@ -43,7 +50,7 @@ usage() {
 Usage: dev-kit-host prepare <name> <repository>
        dev-kit-host diff <name>
        dev-kit-host show [--raw] <name> devcontainer.json|Dockerfile
-       dev-kit-host push [--yes | --force] <name> <branch or tag>...
+       dev-kit-host push [--yes | --force] [--sbx] <name> <branch or tag>...
 
 Run in the host folder of a devcontainer, which holds .devcontainer/devcontainer.json and
 .devcontainer/Dockerfile: copies of the repository's files that you have read.
@@ -70,6 +77,8 @@ push     Pushes branches and tags from the volume to the repository recorded by 
          loses and replaces it only if the repository still has what it showed
          (--force-with-lease). main, master, the repository's default branch and tags are never
          replaced (nothing is when it names no default branch), and --force always asks.
+         --sbx (experimental): from the Docker Sandbox <name> instead of the volume, the
+         repository in /home/agent/workspace/<name> there; a stopped sandbox is started.
 
 The repository's counterparts of the two copies are .devcontainer/devcontainer.json and the
 Dockerfile in its root. A fork, whose upstream has the Dockerfile in the root, keeps its own as
@@ -384,38 +393,38 @@ in_push() {
         "${options[@]}" --entrypoint sh "$GIT_IMAGE" -c "$script" sh "$@" 2>&1 | cat -v
 }
 
-# Takes the refs over from the volume: exact names only, a name must not be both a branch and a
-# tag, and every ref must end at a commit
+# Takes the refs over from $DEV_KIT_SOURCE (the volume at /src, or a bundle from a sandbox): exact
+# names only, a name must not be both a branch and a tag, and every ref must end at a commit
 # shellcheck disable=SC2016 # runs in the container
 TAKE_OVER='
     set -e
     git init --quiet --bare --template= /push/repo.git
     cd /push/repo.git
     git config transfer.fsckObjects true
-    timeout 120 git ls-remote /src > /push/volume-refs
+    timeout 120 git ls-remote "$DEV_KIT_SOURCE" > /push/volume-refs
     for ref in "$@"; do
         branch=$(awk -v r="refs/heads/$ref" "\$2 == r" /push/volume-refs)
         tag=$(awk -v r="refs/tags/$ref" "\$2 == r" /push/volume-refs)
         if [ -n "$branch" ] && [ -n "$tag" ]; then
-            echo "dev-kit-host: $ref is a branch and a tag in the volume; rename one" >&2
+            echo "dev-kit-host: $ref is a branch and a tag in $DEV_KIT_FROM; rename one" >&2
             exit 1
         elif [ -n "$branch" ]; then
             echo "refs/heads/$ref"
         elif [ -n "$tag" ]; then
             echo "refs/tags/$ref"
         else
-            echo "dev-kit-host: no branch or tag $ref in the volume" >&2
+            echo "dev-kit-host: no branch or tag $ref in $DEV_KIT_FROM" >&2
             exit 1
         fi
     done > /push/refs
-    # Pushing a release tag takes the volume'"'"'s other release tags along; show_new drops those
+    # Pushing a release tag takes the other release tags of the source along; show_new drops those
     # the remote has already
     : > /push/extra-tags
     if grep -Eq "^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$" /push/refs; then
         awk "\$2 ~ /^refs\/tags\/v[0-9]+\.[0-9]+\.[0-9]+\$/ {print \$2}" /push/volume-refs \
             | grep -vxFf /push/refs > /push/extra-tags || :
     fi
-    timeout 600 git fetch --quiet --no-tags /src \
+    timeout 600 git fetch --quiet --no-tags "$DEV_KIT_SOURCE" \
         $(cat /push/refs /push/extra-tags | sed "s|.*|&:&|")
     for ref in $(cat /push/refs /push/extra-tags); do
         if [ "$(git cat-file -t "$ref^{}")" != commit ]; then
@@ -480,7 +489,7 @@ SHOW_NEW='
         [ -n "$files" ] || return 0
         echo "  files they change (! = how it is built, run or deployed):"
         printf "%s\n" "$files" \
-            | sed -E "s,^\"?(\.github/|\.devcontainer/|deploy/|(.*/)?(Dockerfile|justfile|compose\.ya?ml|\.git(attributes|modules)\"?$)),! &," \
+            | sed -E "s,^\"?(\.github/|\.devcontainer/|deploy/|sbx/|(.*/)?(Dockerfile|justfile|compose\.ya?ml|sbxenv\.ya?ml|\.git(attributes|modules)\"?$)),! &," \
             | sed -E "s,^[^!],    &,; s,^! ,  ! ,"
     }
     while read -r ref; do
@@ -660,12 +669,36 @@ offer_copies() {
     echo "dev-kit-host: rebuild the devcontainer to use them (VS Code: \"Dev Containers: Rebuild Container\")"
 }
 
+# push --sbx: git in the sandbox $1 writes its branches and tags as a bundle, which lands in the
+# push volume $2 as /push/source.bundle. Only those bytes come from the sandbox (at most
+# MAX_BUNDLE_BYTES, within 15 minutes, and they must start as a bundle); TAKE_OVER then reads the
+# bundle as it reads a volume. sbx starts the sandbox if it is stopped; it gets no input, and at
+# most 64 KiB of what it writes to stderr is kept.
+sandbox_bundle() {
+    local name=$1 volume=$2
+    # shellcheck disable=SC2016 # runs in the container
+    timeout 900 sbx --no-input exec --no-progress -w "$SBX_WORKSPACE/$name" "$name" \
+        git bundle create - --branches --tags < /dev/null 2> >(head -c 65536 > "$WORK_DIR/bundle.err") \
+        | head -c "$MAX_BUNDLE_BYTES" \
+        | throwaway -i --network none --mount "type=volume,src=$volume,dst=/push,volume-nocopy" \
+            --user "$DEV_UID:$DEV_UID" --entrypoint sh "$GIT_IMAGE" -c \
+            'cat > /push/source.bundle && test "$(wc -c < /push/source.bundle)" -lt "$1" \
+                && head -n 1 /push/source.bundle | grep -Eqx "# v[23] git bundle"' sh "$MAX_BUNDLE_BYTES" \
+        || {
+            wait 2> /dev/null || :
+            # Indented, so no line of the sandbox's can pass for one of dev-kit-host's
+            head -c 4096 "$WORK_DIR/bundle.err" | cat -v | sed 's/^/    sbx: /' >&2
+            fail "could not take a bundle of the branches and tags from the sandbox $name (at most $MAX_BUNDLE_BYTES bytes)"
+        }
+}
+
 cmd_push() {
-    local yes=false force=false
+    local yes=false force=false sandbox=false
     while [[ ${1:-} == --* ]]; do
         case $1 in
             --yes) yes=true ;;
             --force) force=true ;;
+            --sbx) sandbox=true ;;
             *) fail "unknown option $1" ;;
         esac
         shift
@@ -679,7 +712,11 @@ cmd_push() {
     shift
     check_name "$name"
     check_folder
-    check_volume "$name-workspace"
+    if $sandbox; then
+        command -v sbx > /dev/null || fail "push --sbx needs sbx (Docker Sandboxes)"
+    else
+        check_volume "$name-workspace"
+    fi
     for ref in "$@"; do
         [[ $ref =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ && $ref != *..* && $ref != *.lock && $ref != */ ]] \
             || fail "invalid branch or tag '$ref'"
@@ -692,17 +729,24 @@ cmd_push() {
     fi
 
     # A fresh bare repository on a volume of its own (a new one for every push) takes the refs
-    # over from the workspace: git there reads only refs and objects from the volume, never its
-    # configuration or hooks, and runs without network or agent
+    # over from the workspace: git there reads only refs and objects from the volume (or the
+    # sandbox's bundle), never its configuration or hooks, and runs without network or agent
     local push
     push="$name-push-$(date +%Y%m%d%H%M%S)-$RANDOM"
     ! docker volume inspect "$push" > /dev/null 2>&1 || fail "the volume $push exists already"
     docker volume create --label "dev-kit-host.push=$name" "$push" > /dev/null
     PUSH_VOLUME=$push
     own_volume "$push"
-    in_push "$push" "$TAKE_OVER" --network none \
-        --mount "type=volume,src=$name-workspace,dst=/src,readonly,volume-nocopy" -- "$@" \
-        || fail "could not take the refs over from the volume"
+    if $sandbox; then
+        sandbox_bundle "$name" "$push"
+        in_push "$push" "$TAKE_OVER" --network none \
+            -e DEV_KIT_SOURCE=/push/source.bundle -e "DEV_KIT_FROM=the sandbox" -- "$@" \
+            || fail "could not take the refs over from the sandbox"
+    else
+        in_push "$push" "$TAKE_OVER" --network none -e DEV_KIT_SOURCE=/src -e "DEV_KIT_FROM=the volume" \
+            --mount "type=volume,src=$name-workspace,dst=/src,readonly,volume-nocopy" -- "$@" \
+            || fail "could not take the refs over from the volume"
+    fi
 
     # What is new against the remote; the push sends exactly what was shown, from the push volume,
     # which no devcontainer can reach. A local repository is writable only for the push itself.

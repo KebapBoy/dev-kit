@@ -123,6 +123,47 @@ check "push without --yes needs a terminal to ask" asks
 check "push refuses a ref the volume does not have" bash -c '! "$1" push --yes dev-kit-test nothing' _ "$script"
 check "push refuses an invalid ref" bash -c '! "$1" push --yes dev-kit-test ../x' _ "$script"
 
+# push --sbx takes the refs from a bundle that git in the sandbox writes. A stand-in for sbx writes
+# it from the volume; the real sbx is not needed. It fails when told to, and checks how it is called.
+mkdir -p "$tmp/bin"
+cat > "$tmp/bin/sbx" << EOF
+#!/usr/bin/env bash
+[[ "\$*" == "--no-input exec --no-progress -w /home/agent/workspace/dev-kit-test dev-kit-test git bundle create - --branches --tags" ]] || exit 9
+[[ ! -f $tmp/sbx-fails ]] || { echo "sandbox gone" >&2; exit 1; }
+exec docker run --rm --network none -v dev-kit-test-workspace:/src:ro -w /src --user 1000:1000 \
+    -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/src \
+    "$image" bundle create - --branches --tags
+EOF
+chmod +x "$tmp/bin/sbx"
+in_volume 'git switch -q -c sandboxed && git -c user.name=test -c user.email=test@example.com commit -q --allow-empty -m "sandbox commit" && git switch -q main'
+pushes_sbx() {
+    PATH="$tmp/bin:$PATH" "$script" push --yes --sbx dev-kit-test sandboxed > "$tmp/push.log" 2>&1 || {
+        cat "$tmp/push.log"
+        return 1
+    }
+    grep -q 'sandbox commit' "$tmp/push.log" \
+        && [[ $(git -C "$repo" log -1 --format=%s sandboxed) == "sandbox commit" ]]
+}
+check "push --sbx pushes a branch from the sandbox's bundle" pushes_sbx
+check "push --sbx leaves no volume behind" test -z "$(push_volumes)"
+refuses_sbx() {
+    touch "$tmp/sbx-fails"
+    ! PATH="$tmp/bin:$PATH" "$script" push --yes --sbx dev-kit-test sandboxed > "$tmp/push.log" 2>&1 \
+        && grep -q 'sbx: sandbox gone' "$tmp/push.log" && grep -q 'could not take a bundle' "$tmp/push.log" \
+        && test -z "$(push_volumes)"
+}
+check "push --sbx fails when the sandbox gives no bundle" refuses_sbx
+rm -f "$tmp/sbx-fails"
+not_a_bundle() {
+    ! PATH="$tmp/bin-junk:$PATH" "$script" push --yes --sbx dev-kit-test sandboxed > "$tmp/push.log" 2>&1 \
+        && grep -q 'could not take a bundle' "$tmp/push.log" && test -z "$(push_volumes)"
+}
+mkdir -p "$tmp/bin-junk"
+printf '#!/bin/sh\nprintf "gitdir: /elsewhere\\n"\n' > "$tmp/bin-junk/sbx"
+chmod +x "$tmp/bin-junk/sbx"
+check "push --sbx refuses what is not a bundle" not_a_bundle
+check "push --sbx refuses a ref the sandbox does not have" bash -c '! PATH="$2:$PATH" "$1" push --yes --sbx dev-kit-test nothing' _ "$script" "$tmp/bin"
+
 # push shows every commit it brings, also those only a tag brings, and the files they change
 commit='git -c user.name=test -c user.email=test@example.com commit -q'
 in_volume "$commit --allow-empty -m 'on main' && git checkout -q -b side && $commit --allow-empty -m 'hidden one' \
