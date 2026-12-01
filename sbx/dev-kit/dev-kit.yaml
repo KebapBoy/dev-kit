@@ -1,0 +1,68 @@
+# syntax=docker/sandbox-kit:3
+# dev-kit as a mixin for Docker Sandboxes (experimental, see README "Docker Sandboxes"): just and
+# the dev-kit command (dev-kit.dockerfile), and git that signs commits and tags through the SSH
+# agent of the host, which the sandbox may use for git signatures only.
+schemaVersion: "3"
+displayName: dev-kit
+description: >-
+    just and the dev-kit command, and git that signs commits and tags with the host's SSH agent
+    but cannot log in anywhere with it.
+sourceUrl: https://github.com/KebapBoy/dev-kit
+
+kind: mixin
+version: "1.1.0"
+provides: ["dev-kit@1.1.0", "just@1.59.0"]
+
+capabilities:
+    # The agent signs git signatures (namespace git) and nothing else: no login to GitHub or any
+    # other server, no other namespace. Push from the host (dev-kit-host).
+    - type: com.docker.sandbox/ssh-agent@1
+      description: Sign git commits and tags with your signing key
+      config:
+          phase: runtime
+          unrestricted: false
+          sign: [git]
+
+    - type: com.docker.sandbox/lifecycle@1
+      config:
+          startup:
+              # Fills in only what is missing; the user's own git configuration wins
+              - command: |
+                    set -eu
+                    config="${XDG_CONFIG_HOME:-$HOME/.config}/git/config"
+                    mkdir -p "$(dirname "$config")"
+                    set_default() {
+                        if git config --file "$config" --get "$1" > /dev/null; then
+                            return
+                        else
+                            status=$?
+                            [ "$status" -eq 1 ] || return "$status"
+                        fi
+                        git config --file "$config" "$1" "$2"
+                    }
+                    set_default gpg.format ssh
+                    set_default gpg.ssh.defaultKeyCommand "ssh-add -L"
+                    set_default commit.gpgsign true
+                    set_default tag.gpgsign true
+                env: [XDG_CONFIG_HOME]
+                description: Sign commits and tags with the SSH agent unless git is configured otherwise
+
+    - type: com.docker.sandbox/agent-context@1
+      optional: true
+      config: &agent-context
+          content: |
+              # dev-kit
+
+              `just` and `dev-kit` are installed. Use the recipes of the repository's justfile
+              (`just check`, `just fmt`, ...) instead of calling the tools directly, and
+              `dev-kit job` for commands that may run longer than two minutes.
+
+              - Commits and tags are signed through the agent at `$SSH_AUTH_SOCK`. It signs git
+                signatures only and logs in nowhere: this sandbox cannot push. The user pushes
+                from the host with `dev-kit-host push`; name the branches and tags to push.
+              - Network access is limited to what the host allowed. When a host is blocked, say
+                which one and why it is needed; do not work around the block.
+
+    - type: com.docker.sandbox/agent-context@2
+      optional: true
+      config: *agent-context
