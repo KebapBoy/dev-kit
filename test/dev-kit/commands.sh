@@ -295,10 +295,21 @@ test_deploy_refuses_unreleased() {
     (cd "$dir" && ! dev-kit deploy --config "$dir.env" 2> "$dir.err") && grep -q 'is not a release' "$dir.err" || return 1
     # A release tag that is only local is not a release either
     git -C "$dir" tag -a v1.0.0 -m v1.0.0
-    (cd "$dir" && ! dev-kit deploy --config "$dir.env" 2> "$dir.err") && grep -q 'is not on origin' "$dir.err"
+    (cd "$dir" && ! dev-kit deploy --config "$dir.env" 2> "$dir.err") && grep -q 'is not a release' "$dir.err"
 }
 
-# DEPLOY_BRANCH: only plain branch names; deploy fetches that branch from origin and names it in the
+# The release tag deploy picks: the highest v<x.y.z> at the commit, annotated (peeled) or not;
+# other tags there do not hide it
+# shellcheck disable=SC2016 # expanded by lib_run's bash
+test_deploy_release_tag() {
+    local c=1111111111111111111111111111111111111111 o=2222222222222222222222222222222222222222
+    [[ $(printf '%s\trefs/tags/%s\n' "$c" v1.2.3 "$c" v1.10.0 "$c" v1.2.3.4 "$c" vz "$c" v01.0.0 \
+        "$o" v9.0.0 "$o" v2.0.0 "$c" 'v2.0.0^{}' \
+        | lib_run deploy 'deploy_release_tag "$1"' "$c") == v2.0.0 ]] || return 1
+    [[ -z $(printf '%s\trefs/tags/v1.0.0\n' "$o" | lib_run deploy 'deploy_release_tag "$1"' "$c") ]]
+}
+
+# DEPLOY_BRANCH: only plain branch names; deploy reads that branch from origin and names it in the
 # webhook's ref
 test_deploy_branch() {
     local dir remote bad
@@ -565,8 +576,9 @@ check "release: --push pushes main and the tag" test_release_push
 check "deploy: HMAC-SHA256 like openssl" test_deploy_hmac
 check "deploy: the settings are data, not code" test_deploy_config
 check "deploy: refuses an unreleased origin/main" test_deploy_refuses_unreleased
+check "deploy: picks the highest release tag at the commit" test_deploy_release_tag
 check "deploy: DEPLOY_RESOLVE is validated and reaches both curl calls" test_deploy_resolve
-check "deploy: DEPLOY_BRANCH is validated, fetched and sent as the ref" test_deploy_branch
+check "deploy: DEPLOY_BRANCH is validated, read from origin and sent as the ref" test_deploy_branch
 check "deploy: a proxy timeout waits for the version or points to Dockhand" test_deploy_proxy_timeout
 check "fork-sync: releases, commits, clean and conflicting merges" test_fork_sync
 check "fork-sync: needs a remote upstream" test_fork_sync_needs_upstream

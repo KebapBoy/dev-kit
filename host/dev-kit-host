@@ -13,6 +13,9 @@
 # push --sbx takes the branches and tags from a Docker Sandbox instead (sbx, experimental): git in
 # the sandbox writes them as a bundle, and only its bytes reach the host, into the same kind of
 # throwaway container that takes them over from a volume.
+#
+# deploy runs dev-kit deploy on the host, so the webhook secret stays out of the sandbox: it reads
+# only the refs of the recorded repository, fetches no objects and checks out nothing.
 set -euo pipefail
 
 # git for the throwaway containers (alpine/git, pinned by digest)
@@ -51,6 +54,7 @@ Usage: dev-kit-host prepare <name> <repository>
        dev-kit-host diff <name>
        dev-kit-host show [--raw] <name> devcontainer.json|Dockerfile
        dev-kit-host push [--yes | --force] [--sbx] <name> <branch or tag>...
+       dev-kit-host deploy [--fork] <name>
 
 Run in the host folder of a devcontainer, which holds .devcontainer/devcontainer.json and
 .devcontainer/Dockerfile: copies of the repository's files that you have read.
@@ -79,6 +83,11 @@ push     Pushes branches and tags from the volume to the repository recorded by 
          replaced (nothing is when it names no default branch), and --force always asks.
          --sbx (experimental): from the Docker Sandbox <name> instead of the volume, the
          repository in /home/agent/workspace/<name> there; a stopped sandbox is started.
+deploy   Runs dev-kit deploy (the command in PATH) on the host with ./etc/deploy.env, for a
+         Docker Sandbox (experimental), which does not get the webhook's secret: deploys the
+         release on the recorded repository's main (or DEPLOY_BRANCH; --fork: any commit there,
+         see dev-kit help deploy). It reads only the refs of the repository, so no object or file
+         of it lands on the host. Push first.
 
 The repository's counterparts of the two copies are .devcontainer/devcontainer.json and the
 Dockerfile in its root. A fork, whose upstream has the Dockerfile in the root, keeps its own as
@@ -783,8 +792,40 @@ cmd_push() {
     offer_copies "$name" "$yes"
 }
 
+# dev-kit deploy on the host: the settings with the webhook's secret stay here (a sandbox gets
+# none). The dev-kit command in PATH runs in an empty repository whose only remote is the recorded
+# repository; deploy reads only its refs (git ls-remote), fetches no objects and checks out nothing,
+# and hooksPath points nowhere. ssh accepts only host keys you already trust.
+cmd_deploy() {
+    local fork=()
+    if [[ ${1:-} == --fork ]]; then
+        fork=(--fork)
+        shift
+    fi
+    check_args 1 "$@"
+    local name=$1 dev_kit repository
+    check_name "$name"
+    check_folder
+    [[ -s repository ]] || fail "no ./repository here: prepare records it"
+    [[ -f etc/deploy.env ]] || fail "no ./etc/deploy.env here (see: dev-kit help deploy)"
+    dev_kit=$(command -v dev-kit) || fail "deploy needs the dev-kit command in PATH (see the README)"
+    repository=$(< repository)
+    echo "dev-kit-host: deploying $name from $repository with $PWD/etc/deploy.env ($dev_kit)"
+    (
+        # For every git command here, also git init (a global hooksPath would apply to it)
+        export GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/dev/null \
+            GIT_CONFIG_KEY_1=core.fsmonitor GIT_CONFIG_VALUE_1=false \
+            GIT_SSH_COMMAND="ssh -o StrictHostKeyChecking=yes"
+        config="$PWD/etc/deploy.env"
+        git init --quiet --template= "$WORK_DIR/deploy"
+        cd "$WORK_DIR/deploy"
+        git remote add origin "$repository"
+        "$dev_kit" deploy ${fork[@]+"${fork[@]}"} --config "$config"
+    )
+}
+
 case "${1:-}" in
-    prepare | diff | show | push)
+    prepare | diff | show | push | deploy)
         command=$1
         shift
         "cmd_$command" "$@"

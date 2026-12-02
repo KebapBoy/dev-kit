@@ -499,6 +499,57 @@ raw() {
 }
 check "show --raw passes the file on unchanged" raw
 
+# deploy runs the dev-kit command in PATH on the host with ./etc/deploy.env, on the refs of the
+# recorded repository (here its main without a release, then with one). A stand-in for curl
+# records how it is called and fails like a closed port, so a deploy that gets as far as the
+# webhook fails there. A global hooksPath and template with a reference-transaction hook show
+# whether any hook runs (HOME is the test's own).
+mkdir -p "$tmp/bin-deploy" "$tmp/hooks" "$tmp/template/hooks"
+ln -s "$(cd "$(dirname "$script")/.." && pwd)/src/dev-kit/bin/dev-kit" "$tmp/bin-deploy/dev-kit"
+printf '#!/bin/sh\n{ printf "%%s\\n" "$@"; env; } >> "%s/curl.log"\nexit 7\n' "$tmp" > "$tmp/bin-deploy/curl"
+printf '#!/bin/sh\ntouch "%s/hooked"\n' "$tmp" > "$tmp/hooks/reference-transaction"
+cp "$tmp/hooks/reference-transaction" "$tmp/template/hooks/"
+chmod +x "$tmp/bin-deploy/curl" "$tmp/hooks/reference-transaction" "$tmp/template/hooks/reference-transaction"
+git config --global core.hooksPath "$tmp/hooks"
+git config --global init.templateDir "$tmp/template"
+printf 'DEPLOY_WEBHOOK_URL=http://127.0.0.1:9/webhook\nDEPLOY_WEBHOOK_SECRET=s3cret\nDEPLOY_TIMEOUT=5\n' > etc/deploy.env
+chmod 600 etc/deploy.env
+deploy() {
+    PATH="$tmp/bin-deploy:$PATH" "$script" deploy "$@" > "$tmp/deploy.log" 2>&1
+}
+unreleased() {
+    ! deploy dev-kit-test && grep -q 'is not a release' "$tmp/deploy.log"
+}
+check "deploy refuses main without a release" unreleased
+forks() {
+    ! deploy --fork dev-kit-test \
+        && grep -q "deploying origin/main at $(git -C "$repo" rev-parse --short=7 main)" "$tmp/deploy.log" \
+        && grep -q 'webhook call failed' "$tmp/deploy.log"
+}
+check "deploy --fork calls the webhook for a commit without a release" forks
+git -c core.hooksPath=/dev/null -C "$repo" tag v9.9.40 main
+deploys() {
+    ! deploy dev-kit-test \
+        && grep -q "deploying 9.9.40 (origin/main at $(git -C "$repo" rev-parse --short=7 main))" "$tmp/deploy.log" \
+        && grep -q 'webhook call failed' "$tmp/deploy.log"
+}
+check "deploy checks the release on the repository and calls the webhook" deploys
+check "deploy hands the secret to curl neither as an argument nor in the environment" \
+    bash -c 'grep -q "^http://127.0.0.1:9/webhook$" "$1" && ! grep -q s3cret "$1"' _ "$tmp/curl.log"
+check "deploy runs no hook" test ! -e "$tmp/hooked"
+git config --global --unset core.hooksPath
+git config --global --unset init.templateDir
+no_command() {
+    ! PATH=/usr/bin:/bin "$script" deploy dev-kit-test > "$tmp/deploy.log" 2>&1 \
+        && grep -q 'needs the dev-kit command in PATH' "$tmp/deploy.log"
+}
+check "deploy needs the dev-kit command in PATH" no_command
+rm etc/deploy.env
+no_settings() {
+    ! deploy dev-kit-test && grep -q 'no ./etc/deploy.env' "$tmp/deploy.log"
+}
+check "deploy refuses without ./etc/deploy.env" no_settings
+
 # Refusals
 check "diff and show of an unknown name create no volume" bash -c '! "$1" diff dev-kit-nothing && ! docker volume inspect dev-kit-nothing-workspace > /dev/null 2>&1' _ "$script"
 check "an invalid name is refused" bash -c '! "$1" prepare "Bad Name" /x' _ "$script"

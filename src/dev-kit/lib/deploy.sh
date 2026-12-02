@@ -58,20 +58,20 @@ cmd_deploy() {
     cd_repo_root
     deploy_load_config "$config"
 
-    local branch=$DEPLOY_BRANCH
-    info "fetching origin"
-    git fetch --quiet --tags origin "+refs/heads/$branch:refs/remotes/origin/$branch" \
-        || die "cannot fetch $branch from origin"
-    local commit version="" tag
-    commit=$(git rev-parse "refs/remotes/origin/$branch^{commit}")
-    tag=$(git tag --points-at "$commit" --list 'v*' | sort -V | tail -n 1)
+    # Only the refs, no objects: what origin's branch and release tags point to is all deploy needs,
+    # and a tag that is only local is no release
+    local branch=$DEPLOY_BRANCH refs commit version="" tag
+    info "reading origin"
+    refs=$(git ls-remote origin "refs/heads/$branch" 'refs/tags/v*') || die "cannot read the refs of origin"
+    commit=$(awk -v r="refs/heads/$branch" '$2 == r { print $1 }' <<< "$refs")
+    [[ "$commit" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]] || die "origin has no branch $branch"
+    tag=$(deploy_release_tag "$commit" <<< "$refs")
     if [[ "$fork" == true ]]; then
         info "deploying origin/$branch at ${commit:0:7}"
     else
-        if [[ -z "$tag" ]] || ! is_version "${tag#v}"; then
-            die "origin/$branch (${commit:0:7}) is not a release: release and push first (forks: --fork)"
+        if [[ -z "$tag" ]]; then
+            die "origin/$branch (${commit:0:7}) is not a release: release and push the release tag first (forks: --fork)"
         fi
-        deploy_require_remote_tag "$tag" "$commit" "$branch"
         version=${tag#v}
         info "deploying $version (origin/$branch at ${commit:0:7})"
     fi
@@ -84,14 +84,25 @@ cmd_deploy() {
     fi
 }
 
-# Fails unless tag $1 is on origin and points at commit $2 (a local tag is not a release)
-deploy_require_remote_tag() {
-    local tag=$1 commit=$2 branch=$3 refs remote_commit
-    refs=$(git ls-remote --tags origin "refs/tags/$tag" "refs/tags/$tag^{}") || die "cannot list the tags of origin"
-    # An annotated tag is listed twice; the line with ^{} names its commit
-    remote_commit=$(awk -v r="refs/tags/$tag^{}" '$2 == r { print $1 }' <<< "$refs")
-    [[ -n "$remote_commit" ]] || remote_commit=$(awk -v r="refs/tags/$tag" '$2 == r { print $1 }' <<< "$refs")
-    [[ "$remote_commit" == "$commit" ]] || die "$tag is not on origin at ${commit:0:7}; push it with: dev-kit release --push (or on the host: dev-kit-host push <name> $branch $tag)"
+# Prints the highest release tag v<x.y.z> that points at commit $1, from git ls-remote lines on stdin
+# (nothing if there is none). An annotated tag is listed twice; the line with ^{} names its commit.
+deploy_release_tag() {
+    local name
+    awk -v c="$1" '
+        $2 ~ /^refs\/tags\/v[0-9]+\.[0-9]+\.[0-9]+(\^\{\})?$/ {
+            name = substr($2, 11)
+            if (sub(/\^\{\}$/, "", name)) peeled[name] = $1
+            else direct[name] = $1
+        }
+        END {
+            for (name in direct) {
+                if (((name in peeled) ? peeled[name] : direct[name]) == c) print name
+            }
+        }' | while read -r name; do
+        if is_version "${name#v}"; then
+            echo "$name"
+        fi
+    done | sort -V | tail -n 1
 }
 
 # Reads the settings from KEY=VALUE lines (no shell: nothing in the file runs). Errors name the line

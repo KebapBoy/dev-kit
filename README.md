@@ -186,13 +186,13 @@ The first command works on `main` and pushes nothing. It checks that the working
 
 `dev-kit deploy` deploys a released `main` to the repository's Dockhand git stack, which follows `main` with auto-update off, so only this command (or someone in Dockhand) deploys:
 
-1. It fetches `origin` and refuses unless `origin/main` carries a release tag `v<x.y.z>` that is on `origin` too. Forks, which deploy `main` without releases, use `dev-kit deploy --fork`. This check is a guardrail of the command, not of Dockhand: the webhook deploys whatever `main` is when Dockhand pulls it.
+1. It reads the refs of `origin` (no objects) and refuses unless `origin/main` carries a release tag `v<x.y.z>` there (a tag that is only local does not count). Forks, which deploy `main` without releases, use `dev-kit deploy --fork`. This check is a guardrail of the command, not of Dockhand: the webhook deploys whatever `main` is when Dockhand pulls it.
 2. It calls the stack's webhook: a POST signed with HMAC-SHA256 in `X-Hub-Signature-256`, like a GitHub webhook. The secret never leaves the container, and neither the secret nor the signature appears in a command line. Dockhand pulls `main`, builds and starts the stack, and answers when it is done. curl waits for that answer up to `DEPLOY_TIMEOUT`. A proxy in front of Dockhand may give up sooner (Cloudflare answers 524 after 100 seconds, other proxies 504): Dockhand keeps deploying, so `deploy` goes on to the next step for a release, and fails asking you to check the stack in Dockhand when it cannot tell (no `DEPLOY_HEALTH_URL`, or `--fork`). Any other answer than 2xx fails.
 3. It waits until the app's health URL answers with the new version in its body (for `--fork`: until it answers at all).
 
 The container needs no Dockhand token: the webhook can only redeploy that one stack.
 
-A stack that follows another branch than `main`, such as a fork whose upstream calls it `master`, sets `DEPLOY_BRANCH=master` in `deploy.env`: `deploy` then fetches and checks `origin/master` and names it in the webhook's `ref`. It must be the branch the stack follows in Dockhand: Dockhand deploys its own branch, so the release check would otherwise look at another one. Only plain branch names are accepted (letters, digits and `.`, `_`, `/`, `-`).
+A stack that follows another branch than `main`, such as a fork whose upstream calls it `master`, sets `DEPLOY_BRANCH=master` in `deploy.env`: `deploy` then checks `origin/master` and names it in the webhook's `ref`. It must be the branch the stack follows in Dockhand: Dockhand deploys its own branch, so the release check would otherwise look at another one. Only plain branch names are accepted (letters, digits and `.`, `_`, `/`, `-`).
 
 **Settings** live on the host, outside of git, in the folder `etc/` of the repository's host folder: `~/.config/dev-kit/<repository>/etc/deploy.env` (see [config.example/deploy.env](config.example/deploy.env) and [Files from the host](#files-from-the-host)). It is read as `KEY=VALUE` data, nothing in it runs. The devcontainer mounts only that folder, read-only, at `/etc/dev-kit`, so a container sees only the settings of its own repository.
 
@@ -296,6 +296,8 @@ lifecycle:
 `sbx env run` in that folder creates the sandbox (it shows the plan, including the commands it runs on the host, and asks first) and attaches to Claude Code; `sbx env rm` removes it with everything in it, so push what you want to keep first.
 
 Push from the host folder of the repository as from a devcontainer, with `--sbx`: `dev-kit-host push --sbx myapp main` (the sandbox is named like the repository, which it has in `/home/agent/workspace/myapp`). git in the sandbox (started if it is stopped) writes the branches and tags as a `git bundle` (at most 512 MiB, within 15 minutes); only those bytes reach the host, and the same throwaway containers take them over, show what is new and push it after you answer. Nothing of the sandbox's repository lands on the host as files, so neither its git configuration nor its hooks apply.
+
+Deploy from the host folder as well: `dev-kit-host deploy myapp` (`--fork` for a fork) runs `dev-kit deploy` on the host with `etc/deploy.env` there, so the sandbox never gets the webhook's secret and cannot deploy. It runs the `dev-kit` command in `PATH` (see [Long-running commands](#long-running-commands) for the link) in an empty repository whose only remote is the one in `repository`; deploy reads only that repository's refs, so nothing of it lands on the host, and ssh accepts only host keys you already trust. Then it deploys as described in [Deploys](#deploys): only a release that is on the repository, after you pushed it. The host needs `curl` and `openssl`, and must reach the webhook and health URLs.
 
 On the host (Linux):
 
