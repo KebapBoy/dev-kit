@@ -383,9 +383,9 @@ check "push of a release takes over no change too long to read" \
     refused_release v9.9.15 'echo "FROM scratch AS dev" > Dockerfile && i=0 && while [ $i -lt 300 ]; do echo "# $i"; i=$((i + 1)); done >> Dockerfile' 'more than can be read'
 in_volume "git checkout -q v9.9.12 -- Dockerfile && $commit -m 'back' && git tag v9.9.2 v9.9.11 && git branch v8.0.0"
 check "push compares the highest release tag" \
-    bash -c '"$1" push --yes dev-kit-test v9.9.15 v9.9.2 2>&1 | grep -q "devcontainer files of v9.9.15"' _ "$script"
+    bash -c '"$1" push --yes dev-kit-test v9.9.15 v9.9.2 2>&1 | grep -q "files of v9.9.15 that the host keeps"' _ "$script"
 check "push compares no branch named like a release" \
-    bash -c 'out=$("$1" push --yes dev-kit-test v8.0.0 2>&1) && [[ $out != *"devcontainer files"* ]]' _ "$script"
+    bash -c 'out=$("$1" push --yes dev-kit-test v8.0.0 2>&1) && [[ $out != *"keeps copies of"* ]]' _ "$script"
 check "push leaves no volume behind after a release" test -z "$(push_volumes)"
 cp "$tmp/host-before.json" .devcontainer/devcontainer.json
 # Without a release tag, a push of main is compared too (a change to the devcontainer alone needs
@@ -395,12 +395,37 @@ main_compared() {
         cat "$tmp/push.log"
         return 1
     }
-    grep -q 'the devcontainer files of main against the copies here' "$tmp/push.log" \
+    grep -q 'the files of main that the host keeps copies of' "$tmp/push.log" \
         && grep -q '^+{ "name": "released" }$' "$tmp/push.log" && grep -q 'push --yes never takes them over' "$tmp/push.log"
 }
 check "push of main shows how the copies differ" main_compared
 check "push of another branch compares nothing" \
-    bash -c 'out=$("$1" push --yes dev-kit-test many 2>&1) && [[ $out != *"devcontainer files"* ]]' _ "$script"
+    bash -c 'out=$("$1" push --yes dev-kit-test many 2>&1) && [[ $out != *"keeps copies of"* ]]' _ "$script"
+# The host folder of a sandbox keeps a copy of everything under sbx/: push offers a changed file and
+# a new one, never one whose name it cannot show plainly, and removes nothing
+in_volume "mkdir -p sbx/myapp && printf 'schemaVersion: \"1\"\nname: myapp\n' > sbx/sbxenv.yaml \
+    && printf 'kind: mixin\n' > sbx/myapp/myapp.yaml && printf 'x\n' > sbx/.hidden \
+    && git add sbx && $commit -m 'add the sandbox' && git tag v9.9.20"
+echo 'kept: yes' > sbx/only-here.yaml
+sbx_taken_over() {
+    asked v9.9.20 $'y\n' $'y\n' || {
+        cat "$tmp/push.log"
+        return 1
+    }
+    grep -q 'sbx/sbxenv.yaml: 1 line(s) added, 0 removed' "$tmp/push.log" \
+        && grep -q 'sbx/myapp/myapp.yaml: new, 1 line(s)' "$tmp/push.log" \
+        && grep -q 'name cannot be shown plainly; it is not taken over: sbx/.hidden' "$tmp/push.log" \
+        && grep -q 'sbx/only-here.yaml: only here, not in v9.9.20' "$tmp/push.log" \
+        && grep -q 'recreate the sandbox' "$tmp/push.log" \
+        && [[ $(cat sbx/myapp/myapp.yaml) == 'kind: mixin' ]] && grep -qx 'name: myapp' sbx/sbxenv.yaml \
+        && [[ ! -e sbx/.hidden && -f sbx/only-here.yaml ]]
+}
+check "push of a release takes the sandbox's files over, also new ones" sbx_taken_over
+cp "$tmp/host-before.json" .devcontainer/devcontainer.json
+rm -r sbx/myapp sbx/only-here.yaml
+# main without a release again, for the tests of deploy
+in_volume "$commit --allow-empty -m 'after the sandbox'"
+"$script" push --yes dev-kit-test main > /dev/null 2>&1
 
 # The repository's files change: prepare warns, diff and show escape them
 in_volume 'printf "{ \"runArgs\": [\"--privileged\"] }\n" > .devcontainer/devcontainer.json && echo "LABEL x=y" >> Dockerfile'

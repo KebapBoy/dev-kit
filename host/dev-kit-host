@@ -603,17 +603,71 @@ has_controls() {
     (($(LC_ALL=C tr -d '\t\n\040-\176\200-\377' < "$1" | head -c 1 | wc -c) > 0))
 }
 
+# Lists the files of a pushed ref under sbx/ ($1 the full ref), at most 101 names, as git quotes
+# them (a name with unusual characters comes in quotes)
+# shellcheck disable=SC2016 # runs in the container
+REF_SBX_FILES='
+    set -e
+    cd /push/repo.git
+    timeout 60 git ls-tree -r --name-only "$1" -- sbx/ | head -n 101
+'
+MAX_SBX_FILES=100
+
+# The files the host keeps copies of, here (COPY_HOST) and in the repository (COPY_REPO): the
+# devcontainer files, if this is the host folder of a devcontainer, and for a sandbox every file
+# under sbx/, here or in the pushed ref (one that is only here is named, never removed)
+COPY_HOST=()
+COPY_REPO=()
+copy_pairs() {
+    local volume=$1 i file names
+    if [[ -f ${HOST_FILES[0]} || -f ${HOST_FILES[1]} ]]; then
+        repo_files
+        for i in "${!REPO_FILES[@]}"; do
+            if [[ -f ${HOST_FILES[i]} ]]; then
+                COPY_HOST+=("${HOST_FILES[i]}")
+                COPY_REPO+=("${REPO_FILES[i]}")
+            fi
+        done
+    fi
+    [[ -f sbx/sbxenv.yaml ]] || return 0
+    names=$(throwaway --network none --mount "type=volume,src=$volume,dst=/push,readonly,volume-nocopy" \
+        --user "$DEV_UID:$DEV_UID" --entrypoint sh "$GIT_IMAGE" -c "$REF_SBX_FILES" sh "$OFFER_REF" \
+        2> "$WORK_DIR/ref.err") || {
+        head -c 1024 "$WORK_DIR/ref.err" | cat -v >&2
+        fail "could not list sbx/ of $OFFER_NAME"
+    }
+    if (($(grep -c . <<< "$names") > MAX_SBX_FILES)); then
+        echo "  sbx/: $OFFER_NAME has more than $MAX_SBX_FILES files there; none is taken over (compare them yourself)"
+        names=
+    fi
+    while read -r file; do
+        [[ -n $file ]] || continue
+        # Plain names only: no part that starts with a dot, nothing git had to quote
+        if [[ ! $file =~ ^sbx/[A-Za-z0-9_][A-Za-z0-9._-]*(/[A-Za-z0-9_][A-Za-z0-9._-]*)*$ ]]; then
+            echo "  sbx/: $OFFER_NAME has a file whose name cannot be shown plainly; it is not taken over: $(cut -c -100 <<< "$file" | cat -v)"
+            continue
+        fi
+        COPY_HOST+=("$file")
+        COPY_REPO+=("$file")
+    done <<< "$names"
+    while IFS= read -r -d '' file; do
+        if ! printf '%s\n' "${COPY_HOST[@]}" | grep -qxF -- "$file"; then
+            echo "  $(cat -v <<< "$file"): only here, not in $OFFER_NAME; delete it by hand if that is right"
+        fi
+    done < <(find sbx -type f -print0 | sort -z)
+}
+
 # Before the push question: if a release tag (the highest v<x.y.z> among the tags) or else the
-# branch main (or master) is pushed, shows how the repository's devcontainer files there differ
-# from the copies here, and records in OFFER_FILES which of them can be offered for taking over
-# after the push. Other branches are work in progress and are not compared.
+# branch main (or master) is pushed, shows how the repository's files there differ from the copies
+# here (copy_pairs), and records in OFFER_FILES which of them can be offered for taking over after
+# the push. Other branches are work in progress and are not compared.
 OFFER_REF=
 OFFER_NAME=
 OFFER_FILES=()
 compare_copies() {
-    local volume=$1 refs i new status lines
-    # The host folder of a sandbox only need not hold copies of devcontainer files
-    [[ -f ${HOST_FILES[0]} || -f ${HOST_FILES[1]} ]] || return 0
+    local volume=$1 refs i new status lines here
+    # Only a host folder with copies: a devcontainer's, or a sandbox's sbx/
+    [[ -f ${HOST_FILES[0]} || -f ${HOST_FILES[1]} || -f sbx/sbxenv.yaml ]] || return 0
     # The refs were checked by name before they were taken over, so cat -v changes nothing here
     refs=$(in_push "$volume" 'cat /push/refs' --network none --)
     OFFER_NAME=$(sed -n 's|^refs/tags/||p' <<< "$refs" | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1) || :
@@ -626,45 +680,46 @@ compare_copies() {
     else
         return 0
     fi
-    repo_files
-    echo "dev-kit-host: the devcontainer files of $OFFER_NAME against the copies here:"
-    for i in "${!REPO_FILES[@]}"; do
-        [[ -f ${HOST_FILES[i]} ]] || continue
+    echo "dev-kit-host: the files of $OFFER_NAME that the host keeps copies of, against the copies here:"
+    copy_pairs "$volume"
+    for i in "${!COPY_REPO[@]}"; do
         new="$WORK_DIR/ref-$i"
+        here=${COPY_HOST[i]}
+        [[ -f $here ]] || here=/dev/null
         status=0
         throwaway --network none --mount "type=volume,src=$volume,dst=/push,readonly,volume-nocopy" \
             --user "$DEV_UID:$DEV_UID" --entrypoint sh "$GIT_IMAGE" -c "$REF_FILE" sh \
-            "$OFFER_REF" "${REPO_FILES[i]}" "$MAX_BYTES" > "$new" 2> "$WORK_DIR/ref.err" || status=$?
+            "$OFFER_REF" "${COPY_REPO[i]}" "$MAX_BYTES" > "$new" 2> "$WORK_DIR/ref.err" || status=$?
         case $status in
             0) ;;
             3)
-                echo "  ${HOST_FILES[i]}: $OFFER_NAME has no ${REPO_FILES[i]}; nothing to take over"
+                echo "  ${COPY_HOST[i]}: $OFFER_NAME has no ${COPY_REPO[i]}; nothing to take over"
                 continue
                 ;;
             4)
-                echo "  ${HOST_FILES[i]}: ${REPO_FILES[i]} in $OFFER_NAME is no regular file of at most" \
+                echo "  ${COPY_HOST[i]}: ${COPY_REPO[i]} in $OFFER_NAME is no regular file of at most" \
                     "$MAX_BYTES bytes; it is not taken over"
                 continue
                 ;;
             *)
                 cat -v "$WORK_DIR/ref.err" >&2
-                fail "could not read ${REPO_FILES[i]} from $OFFER_NAME"
+                fail "could not read ${COPY_REPO[i]} from $OFFER_NAME"
                 ;;
         esac
-        if cmp -s "$new" "${HOST_FILES[i]}"; then
-            echo "  ${HOST_FILES[i]}: the same as ${REPO_FILES[i]} in $OFFER_NAME"
+        if [[ $here != /dev/null ]] && cmp -s "$new" "$here"; then
+            echo "  ${COPY_HOST[i]}: the same as ${COPY_REPO[i]} in $OFFER_NAME"
             continue
         fi
         if has_controls "$new"; then
-            echo "  ${HOST_FILES[i]}: ${REPO_FILES[i]} in $OFFER_NAME holds control characters other than" \
-                "tab and line feed; it is not taken over (read it with: git show $OFFER_NAME:${REPO_FILES[i]} | cat -A)"
+            echo "  ${COPY_HOST[i]}: ${COPY_REPO[i]} in $OFFER_NAME holds control characters other than" \
+                "tab and line feed; it is not taken over (read it with: git show $OFFER_NAME:${COPY_REPO[i]} | cat -A)"
             continue
         fi
-        show_diff "host: ${HOST_FILES[i]}" "$OFFER_NAME: ${REPO_FILES[i]}" "${HOST_FILES[i]}" "$new" \
+        show_diff "host: ${COPY_HOST[i]}" "$OFFER_NAME: ${COPY_REPO[i]}" "$here" "$new" \
             > "$WORK_DIR/diff-$i" || :
         lines=$(wc -l < "$WORK_DIR/diff-$i")
         if ((lines > MAX_DIFF_LINES)); then
-            echo "  ${HOST_FILES[i]}: the change has $lines lines, more than can be read before a" \
+            echo "  ${COPY_HOST[i]}: the change has $lines lines, more than can be read before a" \
                 "question here; it is not taken over (compare it yourself and take it over by hand)"
             continue
         fi
@@ -676,17 +731,21 @@ compare_copies() {
 # After the push: offers to take the files compare_copies showed over into the copies here. Only
 # what you were shown, only when you answer in the terminal, never with --yes.
 offer_copies() {
-    local name=$1 yes=$2 i added removed answer=""
+    local name=$1 yes=$2 i added removed answer="" devcontainer=false sandbox=false
     [[ -n $OFFER_NAME ]] || return 0
     if ((${#OFFER_FILES[@]} == 0)); then
         echo "dev-kit-host: nothing of $OFFER_NAME to take over into the copies here"
         return
     fi
-    echo "dev-kit-host: $OFFER_NAME changes the devcontainer files (the differences are shown above):"
+    echo "dev-kit-host: $OFFER_NAME changes files the host keeps copies of (the differences are shown above):"
     for i in "${OFFER_FILES[@]}"; do
         added=$(tail -n +3 "$WORK_DIR/diff-$i" | grep -c '^+' || :)
         removed=$(tail -n +3 "$WORK_DIR/diff-$i" | grep -c '^-' || :)
-        echo "  ${HOST_FILES[i]}: $added line(s) added, $removed removed"
+        if [[ -f ${COPY_HOST[i]} ]]; then
+            echo "  ${COPY_HOST[i]}: $added line(s) added, $removed removed"
+        else
+            echo "  ${COPY_HOST[i]}: new, $added line(s)"
+        fi
     done
     if $yes; then
         echo "dev-kit-host: push --yes never takes them over: read the differences, then push again" \
@@ -701,11 +760,23 @@ offer_copies() {
         return
     fi
     for i in "${OFFER_FILES[@]}"; do
-        # Keeps the copy's owner and mode
-        cat "$WORK_DIR/ref-$i" > "${HOST_FILES[i]}"
-        echo "dev-kit-host: took ${REPO_FILES[i]} of $OFFER_NAME over into ${HOST_FILES[i]}"
+        # Keeps the owner and mode of a copy that exists
+        mkdir -p "$(dirname "${COPY_HOST[i]}")"
+        cat "$WORK_DIR/ref-$i" > "${COPY_HOST[i]}"
+        echo "dev-kit-host: took ${COPY_REPO[i]} of $OFFER_NAME over into ${COPY_HOST[i]}"
+        if [[ ${COPY_HOST[i]} == sbx/* ]]; then
+            sandbox=true
+        else
+            devcontainer=true
+        fi
     done
-    echo "dev-kit-host: rebuild the devcontainer to use them (VS Code: \"Dev Containers: Rebuild Container\")"
+    if $devcontainer; then
+        echo "dev-kit-host: rebuild the devcontainer to use them (VS Code: \"Dev Containers: Rebuild Container\")"
+    fi
+    if $sandbox; then
+        echo "dev-kit-host: recreate the sandbox to use them: push what you want to keep, then in" \
+            "$CONFIG_DIR/$name/sbx: sbx env rm, sbx env create"
+    fi
 }
 
 # push --sbx: git in the sandbox $1 writes its branches and tags as a bundle, which lands in the
