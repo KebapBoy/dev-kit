@@ -291,6 +291,8 @@ lifecycle:
           command: sbx policy deny network --sandbox myapp mcp-proxy.anthropic.com:443
         - name: clone
           command: sbx exec myapp sh -c 'test -d /home/agent/workspace/myapp || git clone https://github.com/example/myapp.git /home/agent/workspace/myapp'
+        - name: detach
+          command: sbx run -d --name myapp
 ```
 
 `sbx env run` in that folder creates the sandbox (it shows the plan, including the commands it runs on the host, and asks first) and attaches to Claude Code; `sbx env rm` removes it with everything in it, so push what you want to keep first.
@@ -340,6 +342,8 @@ sbx policy allow network --sandbox myapp --method GET,HEAD \
 With `"remote.downloadExtensionsLocally": true` in your VS Code settings, extensions come through your computer instead.
 
 A sandbox takes the memory it is given from the host while it runs (`memory` above, half of the host's memory by default): stop it with `sbx stop <name>` when you are done.
+
+sbx stops a sandbox 30 seconds after its last session (ssh, `sbx exec`, `sbx run`), and with it a Claude Code that is still working after VS Code disconnected. The `detach` step above makes the sandbox detached (`sbx ls` shows `running (detached)`): sbx no longer stops it by itself, only `sbx stop` does. It stays detached after `sbx stop` and restarts (sbx 0.55.0); only recreating the sandbox undoes it. VS Code's server keeps its extensions, and so Claude Code in the VS Code extension, running for 3 hours after a disconnect; for longer, run `claude` in `tmux` in the sandbox.
 
 ## License
 
