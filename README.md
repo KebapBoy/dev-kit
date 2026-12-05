@@ -261,60 +261,84 @@ On the host, `src/dev-kit/bin/dev-kit` runs from a clone of this repository (`ln
 
 ## Docker Sandboxes (experimental)
 
-[Docker Sandboxes](https://docs.docker.com/ai/sandboxes/) (`sbx`) run an agent in a microVM of its own: its own kernel and Docker Engine, outbound traffic only through a proxy on the host that enforces a network policy, and the agent's Claude sign-in kept on the host (the sandbox sees a placeholder token that the proxy replaces). `sbx/dev-kit/` is a [kit](https://github.com/docker/sandbox-kit-spec) (a mixin) that brings what the feature brings to a devcontainer, as far as a sandbox needs it: `just` and the `dev-kit` command of the dev-kit release named in `dev-kit.dockerfile`, and git that signs commits and tags through your SSH agent.
+[Docker Sandboxes](https://docs.docker.com/ai/sandboxes/) (`sbx`) run an agent in a microVM of its own: its own kernel and Docker Engine, outbound traffic only through a proxy on the host that enforces a network policy, and the agent's Claude sign-in kept on the host (the sandbox sees a placeholder token that the proxy replaces). They are meant to take over from the devcontainer; both work side by side, from the same host folder.
 
-The code stays out of the host the same way as with a devcontainer: the sandbox gets no workspace mount, clones the repository itself, and fetches over HTTPS without credentials (works for a public repository), so it cannot push to your repositories. Whatever runs in the sandbox can still send data to every host the policy allows, `github.com` included. A repository's `sbxenv.yaml` lives in its host folder, which no sandbox sees, for example `~/.config/dev-kit/myapp/sbx/sbxenv.yaml` next to a mixin of the project (its Node, Python, … in `/usr/local`):
+`sbx/dev-kit/` is a [kit](https://github.com/docker/sandbox-kit-spec) (a mixin) that brings what the feature brings to a devcontainer, as far as a sandbox needs it: `just` and the `dev-kit` command of the dev-kit release named in `dev-kit.dockerfile`, and git that signs commits and tags through your SSH agent. `dev-kit-host sbx-setup` does on the host what `prepare` does for a devcontainer.
+
+### A repository's sandbox
+
+As with a devcontainer, the repository holds a template and the host a copy of it that you have read, which no sandbox sees: the repository's `sbx/` (an `sbxenv.yaml` and a mixin of the project, its Node, Python, … in `/usr/local`), copied to `~/.config/dev-kit/myapp/sbx/`. Nothing in it belongs to one installation (no names, addresses or sizes of your host), so the copy can stay the same as the template:
 
 ```yaml
+# ~/.config/dev-kit/myapp/sbx/sbxenv.yaml, the copy of the repository's sbx/sbxenv.yaml
 schemaVersion: "1"
 name: myapp
 agent: claude
+args:
+    devKit:
+        default: git+https://github.com/KebapBoy/dev-kit.git?ref=v1.2.0#dir=sbx/dev-kit
+        description: The dev-kit kit
 kits:
-    - /home/me/git-repos/dev-kit/sbx/dev-kit
+    - ${{ env.args.devKit }}
     - ./myapp
-sandboxOptions:
-    memory: 2g
-    cpus: 2
-env:
-    GIT_AUTHOR_NAME: Me
-    GIT_AUTHOR_EMAIL: me@example.com
-    GIT_COMMITTER_NAME: Me
-    GIT_COMMITTER_EMAIL: me@example.com
 ports:
     - sandbox: 5173
       host: 5173
 lifecycle:
     postCreate:
         - name: network
-          command: sbx policy allow network --sandbox myapp api.anthropic.com:443,platform.claude.com:443,claude.ai:443,downloads.claude.ai:443,github.com:443,registry.npmjs.org:443
-        - name: deny
-          command: sbx policy deny network --sandbox myapp mcp-proxy.anthropic.com:443
-        - name: clone
-          command: sbx exec myapp sh -c 'test -d /home/agent/workspace/myapp || git clone https://github.com/example/myapp.git /home/agent/workspace/myapp'
-        - name: detach
-          command: sbx run -d --name myapp
+          command: sbx policy allow network --sandbox myapp registry.npmjs.org:443
+        - name: setup
+          command: '"$HOME/.config/dev-kit/bin/dev-kit-host" sbx-setup myapp git@github.com:example/myapp.git'
 ```
 
-`sbx env run` in that folder creates the sandbox (it shows the plan, including the commands it runs on the host, and asks first) and attaches to Claude Code; `sbx env rm` removes it with everything in it, so push what you want to keep first.
+`sbx env create` in that folder creates the sandbox (it shows the plan, including the commands it runs on the host, and asks first); `sbx env run` attaches to Claude Code. Its `postCreate` commands run on the host: the first allows what the project needs, the second, `dev-kit-host sbx-setup myapp <repository>`, everything that belongs to the host rather than to the repository:
 
-Push from the host folder of the repository as from a devcontainer, with `--sbx`: `dev-kit-host push --sbx myapp main` (the sandbox is named like the repository, which it has in `/home/agent/workspace/myapp`). git in the sandbox (started if it is stopped) writes the branches and tags as a `git bundle` (at most 512 MiB, within 15 minutes); only those bytes reach the host, and the same throwaway containers take them over, show what is new and push it after you answer. Nothing of the sandbox's repository lands on the host as files, so neither its git configuration nor its hooks apply.
+- **Network:** Claude Code's sign-in and downloads, the repository's server (`github.com:22` for an SSH URL), the servers of `~/.config/dev-kit/claude-code/managed-mcp.json`, and the VS Code server's download (`GET` of those paths only). It denies `mcp-proxy.anthropic.com`, the claude.ai connectors of your account. A deny wins over every allow, also over a kit's.
+- **Claude Code:** your `~/.claude/CLAUDE.md` (copied to `~/.config/dev-kit/CLAUDE.md`, as by `prepare`), followed by a note that the sandbox cannot push, and the managed settings and MCP servers of `~/.config/dev-kit/claude-code/`, all in `/etc/claude-code` in the sandbox. `managed-mcp.json` arrives whole, with any token in its URLs or headers, and the agent can read it, as in a devcontainer. The sandbox's own `~/.claude/CLAUDE.md` stays: it describes the sandbox and its kits (and tells the agent to push from the sandbox, which the note corrects).
+- **git:** for an SSH repository the read-only deploy key `etc/deploy-key` (created as by `prepare` if it is missing: add it to the repository, then run `sbx-setup` again) and the host keys you trust, in `/etc/dev-kit`, which git in the sandbox uses for every ssh connection; `user.name` and `user.email` from your git configuration. Never `etc/deploy.env`.
+- **The clone:** `git clone` into `/home/agent/workspace/myapp`, unless it is there, and the repository recorded in `repository`, which push uses.
+- **Detached:** sbx stops a sandbox 30 seconds after its last session (ssh, `sbx exec`, `sbx run`), and with it a Claude Code that is still working after VS Code disconnected. `sbx-setup` makes the sandbox detached (`sbx ls` shows `running (detached)`): sbx no longer stops it by itself, only `sbx stop` does. It stays detached after `sbx stop` and restarts (sbx 0.55.0); only recreating the sandbox undoes it. Stop it when you are done: it holds the memory it took from the host while it runs.
+
+`sbx-setup` can run again on a sandbox that exists. It only adds rules: what it allowed before stays allowed (an MCP server you removed from `managed-mcp.json`, for one) until you remove the rule (`sbx policy ls myapp --wide`, then `sbx policy rm network --sandbox myapp --id <rule>`). `sbx env rm` removes the sandbox with everything in it, so push what you want to keep first.
+
+Sizes and other settings of your host go into `~/.sbxenv.yaml`, which `sbx env create` reads before the folder's file when it is given no path (a value the repository's file sets wins):
+
+```yaml
+# ~/.sbxenv.yaml
+sandboxOptions:
+    memory: 8g
+    cpus: 4
+```
+
+Until a dev-kit release has the kit, or to try a change to it, load it from a checkout: `sbx env create --env-arg devKit=$HOME/git-repos/dev-kit/sbx/dev-kit`. A kit from git needs its source in `kit.allowedSources`: `sbx settings set kit.allowedSources '["docker.io/","dhi.io/","github.com/KebapBoy/dev-kit"]'`.
+
+The code stays out of the host as with a devcontainer: the sandbox gets no workspace mount and clones the repository itself, over ssh with a deploy key that can only read (over https without credentials, which works for a public repository only). Whatever runs in the sandbox can still send data to every host the policy allows, the repository's server included: with a key or token of its own, an agent that was talked into it can push to any repository there.
+
+### Pushing and deploying
+
+Push from the host folder of the repository as from a devcontainer, with `--sbx`: `dev-kit-host push --sbx myapp main` (the sandbox is named like the repository, which it has in `/home/agent/workspace/myapp`). git in the sandbox (started if it is stopped) writes the branches and tags as a `git bundle` (at most 512 MiB, within 15 minutes); only those bytes reach the host, and the same throwaway containers take them over, show what is new and push it after you answer. Nothing of the sandbox's repository lands on the host as files, so neither its git configuration nor its hooks apply. The host folder needs no devcontainer files for this.
 
 Deploy from the host folder as well: `dev-kit-host deploy myapp` (`--fork` for a fork) runs `dev-kit deploy` on the host with `etc/deploy.env` there, so the sandbox never gets the webhook's secret and cannot deploy. It runs the `dev-kit` command in `PATH` (see [Long-running commands](#long-running-commands) for the link) in an empty repository whose only remote is the one in `repository`; deploy reads only that repository's refs, so nothing of it lands on the host, and ssh accepts only host keys you already trust. Then it deploys as described in [Deploys](#deploys): only a release that is on the repository, after you pushed it. The host needs `curl` and `openssl`, and must reach the webhook and health URLs.
 
+### The host
+
 On the host (Linux):
 
-- `sbx` itself ([releases](https://github.com/docker/sbx-releases); Docker builds it for Ubuntu, the Ubuntu 24.04 package also installs on Debian 13), your user in the group `kvm`, and a Docker account (`sbx login`). The daemon has to run in a session that already has the group `kvm`.
-- `sbx policy init deny-all`: nothing leaves a sandbox unless a rule allows it. The allow lists of the kits still apply (`sbx policy ls` shows them with the source `kit`): the built-in `claude` agent allows the Anthropic hosts, plain HTTP to its package sources and `mcp-proxy.anthropic.com`, the claude.ai connectors of your account. Allow what else a project needs per sandbox (`lifecycle` above), deny what you do not want there (a deny wins over every allow, also a kit's; `sbx policy deny network --sandbox myapp mcp-proxy.anthropic.com:443`), and look at `sbx policy log` for what was blocked. Managed settings such as `disableClaudeAiConnectors` are no guard in a sandbox: the agent has sudo there.
+- `sbx` itself ([releases](https://github.com/docker/sbx-releases); Docker builds it for Ubuntu, the Ubuntu 24.04 package also installs on Debian 13), your user in the group `kvm`, and a Docker account (`sbx login`). The daemon has to run in a session that already has the group `kvm`. `sbx-setup` also needs `jq` when `managed-mcp.json` exists.
+- `sbx policy init deny-all`: nothing leaves a sandbox unless a rule allows it. Check with `sbx policy ls --wide` that the global `local-policy` holds no network rules created by `default`: the groups of the balanced policy (`default-ai-services`, `default-package-managers`, `default-cloud-infrastructure`, …, some 190 hosts such as `**.amazonaws.com`) can be there next to `default-deny-all` and apply to every sandbox. Remove each with `sbx policy rm network --id <rule>`. The allow lists of the kits still apply (`sbx policy ls` shows them with the source `kit`): the built-in `claude` agent allows the Anthropic hosts, plain HTTP to its package sources and `mcp-proxy.anthropic.com`, which `sbx-setup` denies. Look at `sbx policy log` for what was blocked. Managed settings such as `disableClaudeAiConnectors` are no guard in a sandbox: the agent has sudo there.
 - `sbx settings set ssh.agentSocketPath <agent with only your signing key>`, the same agent as for the devcontainers (see [Signing in the devcontainer, pushing from the host](#signing-in-the-devcontainer-pushing-from-the-host)). The mixin asks for the agent for git signatures only, but with the built-in `claude` agent `sbx` forwards the whole agent, so it signs anything with that key.
-- A builder for the kits: `sbx` builds them with Docker Buildx and needs an OCI export, which the `docker` driver offers only with the containerd image store; its own builder sandbox asks for 8 GiB of memory. A BuildKit container under Sysbox works without either:
+- A builder for the kits: `sbx` builds them with Docker Buildx and needs an OCI export, which the `docker` driver offers with the containerd image store (the default of Docker 29): then `SBX_KIT_BUILDER=host sbx env create` is enough. With the classic image store, use a BuildKit container under Sysbox (`sbx`'s own builder sandbox asks for 8 GiB of memory):
 
     ```sh
     docker run -d --name sbx-kit-buildkitd --runtime=sysbox-runc --memory 1536m moby/buildkit:v0.34.2
     docker buildx create --name sbx-kit --driver remote docker-container://sbx-kit-buildkitd
-    SBX_KIT_BUILDER=host BUILDX_BUILDER=sbx-kit sbx env run
+    SBX_KIT_BUILDER=host BUILDX_BUILDER=sbx-kit sbx env create
     ```
 
     Not `docker buildx create --driver docker-container`: it runs BuildKit privileged.
+
+### VS Code
 
 VS Code connects over Remote-SSH. `sbx setup ssh` on the host adds a block to `~/.ssh/config` with which `ssh myapp.sbx` reaches the sandbox through the `sbx` daemon (no key of its own; whoever is your user on the host gets in). From another computer, go through the host, and keep your own SSH agent out of the sandbox:
 
@@ -330,20 +354,7 @@ Host *.sbx
     ForwardAgent no
 ```
 
-`known_hosts_sbx` holds the line of the host's `~/.config/sandboxes/sandboxes/ssh/known_hosts` (one key for all sandboxes). Connect to `myapp.sbx` (platform Linux) and open the repository in `/home/agent/workspace/`; when VS Code offers "Reopen in Container" there, decline: Dev Containers would build the devcontainer inside the sandbox. The VS Code server is downloaded in the sandbox, so allow exactly that and nothing else on those hosts:
-
-```sh
-sbx policy allow network --sandbox myapp --method GET,HEAD \
-    --path '/commit:*/server-linux-x64/stable' update.code.visualstudio.com:443
-sbx policy allow network --sandbox myapp --method GET,HEAD \
-    --path '/dbazure/download/stable/*/vscode-server-linux-x64.tar.gz' vscode.download.prss.microsoft.com:443
-```
-
-With `"remote.downloadExtensionsLocally": true` in your VS Code settings, extensions come through your computer instead.
-
-A sandbox takes the memory it is given from the host while it runs (`memory` above, half of the host's memory by default): stop it with `sbx stop <name>` when you are done.
-
-sbx stops a sandbox 30 seconds after its last session (ssh, `sbx exec`, `sbx run`), and with it a Claude Code that is still working after VS Code disconnected. The `detach` step above makes the sandbox detached (`sbx ls` shows `running (detached)`): sbx no longer stops it by itself, only `sbx stop` does. It stays detached after `sbx stop` and restarts (sbx 0.55.0); only recreating the sandbox undoes it. VS Code's server keeps its extensions, and so Claude Code in the VS Code extension, running for 3 hours after a disconnect; for longer, run `claude` in `tmux` in the sandbox.
+`known_hosts_sbx` holds the line of the host's `~/.config/sandboxes/sandboxes/ssh/known_hosts` (one key for all sandboxes). Connect to `myapp.sbx` (platform Linux) and open the repository in `/home/agent/workspace/`; when VS Code offers "Reopen in Container" there, decline: Dev Containers would build the devcontainer inside the sandbox. The VS Code server is downloaded in the sandbox, which `sbx-setup` allows (only that); with `"remote.downloadExtensionsLocally": true` in your VS Code settings, extensions come through your computer. VS Code's server keeps its extensions, and so Claude Code in the VS Code extension, running for 3 hours after a disconnect; for longer, run `claude` in `tmux` in the sandbox.
 
 ## License
 

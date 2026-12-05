@@ -135,6 +135,9 @@ exec docker run --rm --network none -v dev-kit-test-workspace:/src:ro -w /src --
     "$image" bundle create - --branches --tags
 EOF
 chmod +x "$tmp/bin/sbx"
+# push --sbx runs in the host folder of a sandbox, here also that of the devcontainer
+mkdir -p sbx
+echo 'schemaVersion: "1"' > sbx/sbxenv.yaml
 in_volume 'git switch -q -c sandboxed && git -c user.name=test -c user.email=test@example.com commit -q --allow-empty -m "sandbox commit" && git switch -q main'
 pushes_sbx() {
     PATH="$tmp/bin:$PATH" "$script" push --yes --sbx dev-kit-test sandboxed > "$tmp/push.log" 2>&1 || {
@@ -549,6 +552,97 @@ no_settings() {
     ! deploy dev-kit-test && grep -q 'no ./etc/deploy.env' "$tmp/deploy.log"
 }
 check "deploy refuses without ./etc/deploy.env" no_settings
+
+# sbx-setup sets a sandbox up from its host folder: network, Claude Code's managed files, deploy key
+# and git identity, then the clone. A stand-in for sbx records its calls and what it gets on stdin.
+setup_dir=$HOME/.config/dev-kit/dev-kit-setup
+setup_repo=git@example.com:me/dev-kit-setup.git
+mkdir -p "$tmp/bin-setup" "$setup_dir/sbx" "$setup_dir/etc" "$HOME/.ssh" "$HOME/.config/dev-kit/claude-code"
+cat > "$tmp/bin-setup/sbx" << EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$tmp/sbx.log"
+if [[ "\$*" == *"exec -i -u root"* ]]; then
+    cat > "$tmp/sbx-root.tar"
+    printf '%s\n' "\${@: -2}" > "$tmp/sbx-identity"
+fi
+EOF
+chmod +x "$tmp/bin-setup/sbx"
+echo 'schemaVersion: "1"' > "$setup_dir/sbx/sbxenv.yaml"
+echo 'DEPLOY_WEBHOOK_SECRET=s3cret' > "$setup_dir/etc/deploy.env"
+echo 'example.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' > "$HOME/.ssh/known_hosts"
+printf '{ "mcpServers": { "notes": { "type": "http", "url": "https://mcp.example.com/mcp" } } }\n' \
+    > "$HOME/.config/dev-kit/claude-code/managed-mcp.json"
+echo '{}' > "$HOME/.config/dev-kit/claude-code/managed-settings.json"
+git config --global user.name "Setup Test"
+git config --global user.email setup@example.com
+setup() {
+    rm -f "$tmp/sbx.log"
+    (cd / && PATH="$tmp/bin-setup:$PATH" "$script" sbx-setup "$@") > "$tmp/setup.log" 2>&1
+}
+first_setup() {
+    ! setup dev-kit-setup "$setup_repo" && grep -q 'created etc/deploy-key' "$tmp/setup.log" \
+        && grep -q 'add the deploy key shown above' "$tmp/setup.log" && ! grep -q 'exec dev-kit-setup' "$tmp/sbx.log" \
+        && grep -qx "$setup_repo" "$setup_dir/repository"
+}
+check "sbx-setup creates a deploy key and stops before the clone" first_setup
+cat "$tmp/sbx.log" > "$tmp/sbx-first.log"
+check "sbx-setup allows Claude Code, the repository's server and the MCP servers" grep -qx \
+    -- '--no-input policy allow network --sandbox dev-kit-setup api.anthropic.com:443,platform.claude.com:443,claude.ai:443,downloads.claude.ai:443,example.com:22,mcp.example.com:443' \
+    "$tmp/sbx-first.log"
+check "sbx-setup allows the VS Code server's download, GET only" grep -q \
+    -- '--no-input policy allow network --sandbox dev-kit-setup --method GET,HEAD --path /commit:\*/server-linux-x64/stable update.code.visualstudio.com:443' \
+    "$tmp/sbx-first.log"
+check "sbx-setup denies the claude.ai connectors" grep -qx -- '--no-input policy deny network --sandbox dev-kit-setup mcp-proxy.anthropic.com:443' "$tmp/sbx-first.log"
+setup_files() {
+    [[ $(tar -tf "$tmp/sbx-root.tar" | grep -v '/$' | sort | tr '\n' ' ') == "claude-code/CLAUDE.md claude-code/managed-mcp.json claude-code/managed-settings.json dev-kit/deploy-key dev-kit/known_hosts " ]] \
+        && tar -xOf "$tmp/sbx-root.tar" claude-code/CLAUDE.md | grep -qx '# my rules' \
+        && tar -xOf "$tmp/sbx-root.tar" claude-code/CLAUDE.md | grep -q 'dev-kit-host push --sbx dev-kit-setup' \
+        && tar -xOf "$tmp/sbx-root.tar" dev-kit/deploy-key | cmp -s - "$setup_dir/etc/deploy-key" \
+        && [[ $(cat "$tmp/sbx-identity") == $'Setup Test\nsetup@example.com' ]]
+}
+check "sbx-setup hands the sandbox CLAUDE.md, managed files, deploy key and identity, not deploy.env" setup_files
+second_setup() {
+    setup dev-kit-setup "$setup_repo" || {
+        cat "$tmp/setup.log"
+        return 1
+    }
+    grep -q "^--no-input exec dev-kit-setup sh -c .* sh /home/agent/workspace/dev-kit-setup $setup_repo" "$tmp/sbx.log" \
+        && grep -qx -- '--no-input run -d --name dev-kit-setup' "$tmp/sbx.log" \
+        && [[ $(tail -n 1 "$tmp/sbx.log") == '--no-input run -d --name dev-kit-setup' ]]
+}
+check "sbx-setup clones and makes the sandbox detached once the key exists" second_setup
+setup_refuses() {
+    local message=$1
+    shift
+    ! setup "$@" && grep -q "$message" "$tmp/setup.log" && ! grep -q 'exec' "$tmp/sbx.log" 2> /dev/null
+}
+check "sbx-setup refuses another repository than the recorded one" \
+    setup_refuses 'records another repository' dev-kit-setup git@example.com:me/other.git
+check "sbx-setup refuses a path on the host" setup_refuses 'not a path on the host' dev-kit-setup /srv/repo.git
+mkdir -p "$HOME/.config/dev-kit/dev-kit-nosbx"
+check "sbx-setup refuses a host folder without sbx/sbxenv.yaml" \
+    setup_refuses 'no sbx/sbxenv.yaml' dev-kit-nosbx git@example.com:me/x.git
+# Only plain host names reach the policy; a URL from managed-mcp.json is never shown (it may hold a
+# token), only the server's name
+injected() {
+    printf '{ "mcpServers": { "notes": { "url": "%s" } } }\n' "$1" > "$HOME/.config/dev-kit/claude-code/managed-mcp.json"
+    ! setup dev-kit-setup "$setup_repo" && grep -q "MCP server 'notes'" "$tmp/setup.log" \
+        && ! grep -q 'evil' "$tmp/sbx.log" "$tmp/setup.log"
+}
+check "sbx-setup allows only plain host names" injected 'https://mcp.example.com,evil.example.com/mcp'
+before_question_mark() {
+    printf '{ "mcpServers": { "notes": { "url": "https://mcp.example.com?@evil.example.com/" } } }\n' \
+        > "$HOME/.config/dev-kit/claude-code/managed-mcp.json"
+    setup dev-kit-setup "$setup_repo" && grep -q 'example.com:22,mcp.example.com:443$' "$tmp/sbx.log" \
+        && ! grep -q 'evil' "$tmp/sbx.log" "$tmp/setup.log"
+}
+check "sbx-setup takes the host before a ? as curl does" before_question_mark
+check "sbx-setup refuses git's remote helpers" setup_refuses 'cannot tell the server' dev-kit-setup 'ext::sh -c evil'
+check "sbx-setup refuses a repository on another server than recorded" \
+    setup_refuses 'records another repository' dev-kit-setup 'https://example.com/me/dev-kit-setup.git'
+rm "$HOME/.config/dev-kit/claude-code/managed-mcp.json"
+git config --global --unset user.name
+git config --global --unset user.email
 
 # Refusals
 check "diff and show of an unknown name create no volume" bash -c '! "$1" diff dev-kit-nothing && ! docker volume inspect dev-kit-nothing-workspace > /dev/null 2>&1' _ "$script"
