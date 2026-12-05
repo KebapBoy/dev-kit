@@ -53,7 +53,9 @@ prepare() {
 }
 
 export HOME="$tmp/home"
-mkdir -p "$HOME/.claude" "$tmp/host/.devcontainer"
+# The host folder of the test, where dev-kit-host changes to for the name dev-kit-test
+host="$HOME/.config/dev-kit/dev-kit-test"
+mkdir -p "$HOME/.claude" "$host/.devcontainer"
 echo "# my rules" > "$HOME/.claude/CLAUDE.md"
 
 # The repository (bare, to push to), with a devcontainer.json holding an escape character; the host
@@ -71,9 +73,9 @@ git clone -q --bare "$src" "$repo"
 # is 1001): both may write to the repository and to what the other creates in it
 git -C "$repo" config core.sharedRepository 0777
 chmod -R a+rwX "$repo"
-cp "$src/.devcontainer/devcontainer.json" "$tmp/host/.devcontainer/devcontainer.json"
-cp "$src/Dockerfile" "$tmp/host/.devcontainer/Dockerfile"
-cd "$tmp/host"
+cp "$src/.devcontainer/devcontainer.json" "$host/.devcontainer/devcontainer.json"
+cp "$src/Dockerfile" "$host/.devcontainer/Dockerfile"
+cd "$host"
 
 first_run() {
     prepare && grep -q 'cloning' "$tmp/prepare.log" && ! grep -q 'warning' "$tmp/prepare.log" \
@@ -648,6 +650,7 @@ git config --global --unset user.email
 check "diff and show of an unknown name create no volume" bash -c '! "$1" diff dev-kit-nothing && ! docker volume inspect dev-kit-nothing-workspace > /dev/null 2>&1' _ "$script"
 check "an invalid name is refused" bash -c '! "$1" prepare "Bad Name" /x' _ "$script"
 check "a taken name is refused" bash -c '! "$1" prepare claude-code /x' _ "$script"
-check "outside of a host folder it refuses" bash -c 'cd / && ! "$1" diff dev-kit-test' _ "$script"
+check "it works in the host folder, wherever it is called from" bash -c 'cd / && "$1" show dev-kit-test devcontainer.json > /dev/null' _ "$script"
+check "without a host folder it refuses" bash -c '"$1" diff dev-kit-nothing 2>&1 | grep -q "no host folder"' _ "$script"
 
 ((failed == 0))

@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `dev-kit-host` works in the host folder `~/.config/dev-kit/<name>` of the name it is given, from wherever it is called, instead of in the current directory: `push`, `diff`, `show`, `deploy` and `prepare` read `repository`, the copies and `etc/` only from there, so a checkout that holds files of the same names cannot stand in for the host folder. Calls from the host folder, such as the devcontainers' `initializeCommand`, work as before.
 - `dev-kit deploy` reads only the refs of `origin` (`git ls-remote`) instead of fetching the branch and every tag: it needs to know only what the branch and the release tags point to. A release tag that is only local is reported as "is not a release". Of several release tags at the commit it takes the highest `v<x.y.z>`, and other tags there (such as `v1.2.3.4`) no longer make it refuse.
 
 ### Fixed

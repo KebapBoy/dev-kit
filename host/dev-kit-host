@@ -57,8 +57,9 @@ Usage: dev-kit-host prepare <name> <repository>
        dev-kit-host deploy [--fork] <name>
        dev-kit-host sbx-setup <name> <repository>
 
-Run in the host folder of a devcontainer, which holds .devcontainer/devcontainer.json and
-.devcontainer/Dockerfile: copies of the repository's files that you have read.
+Works in the host folder of <name>, ~/.config/dev-kit/<name>, from wherever it is called. For a
+devcontainer it holds .devcontainer/devcontainer.json and .devcontainer/Dockerfile, copies of the
+repository's files that you have read; for a Docker Sandbox sbx/sbxenv.yaml.
 
 prepare  Copies ~/.claude/CLAUDE.md to ~/.config/dev-kit/CLAUDE.md, creates ~/.config/dev-kit/
          claude-code and ./etc if they are missing, clones <repository> (a git URL, or the path
@@ -137,17 +138,20 @@ check_volume() {
     docker volume inspect "$1" > /dev/null 2>&1 || fail "there is no volume $1"
 }
 
-# The host folder of a devcontainer (devcontainer, the default), of a Docker Sandbox (sbx), or of
-# either (any)
+# Changes into the host folder of <name>, ~/.config/dev-kit/<name>, wherever dev-kit-host was called
+# from: what it reads there (repository, the copies, etc/) is the host's, never a checkout's. It
+# must be the folder of a devcontainer ($2 devcontainer, the default), of a Docker Sandbox (sbx), or
+# of either (any).
 check_folder() {
-    local kind=${1:-devcontainer}
+    local name=$1 kind=${2:-devcontainer}
+    cd "$CONFIG_DIR/$name" 2> /dev/null || fail "no host folder $CONFIG_DIR/$name"
     if [[ $kind != sbx && -f .devcontainer/devcontainer.json ]] || [[ $kind != devcontainer && -f sbx/sbxenv.yaml ]]; then
         return
     fi
     case $kind in
-        devcontainer) fail "run this in the host folder of the devcontainer (no .devcontainer/devcontainer.json in $PWD)" ;;
-        sbx) fail "run this in the host folder of the sandbox (no sbx/sbxenv.yaml in $PWD)" ;;
-        *) fail "run this in the host folder of the repository (no .devcontainer/devcontainer.json or sbx/sbxenv.yaml in $PWD)" ;;
+        devcontainer) fail "$PWD is no host folder of a devcontainer (no .devcontainer/devcontainer.json)" ;;
+        sbx) fail "$PWD is no host folder of a sandbox (no sbx/sbxenv.yaml)" ;;
+        *) fail "$PWD is no host folder of a devcontainer or sandbox (no .devcontainer/devcontainer.json or sbx/sbxenv.yaml)" ;;
     esac
 }
 
@@ -322,7 +326,7 @@ cmd_prepare() {
     check_args 2 "$@"
     local name=$1 repository=$2
     check_name "$name"
-    check_folder
+    check_folder "$name"
     local volume="$name-workspace" i
 
     mkdir -p "$CONFIG_DIR/claude-code" etc
@@ -370,7 +374,7 @@ show_diff() {
 cmd_diff() {
     check_args 1 "$@"
     check_name "$1"
-    check_folder
+    check_folder "$1"
     check_volume "$1-workspace"
     local i status=0
     repo_files
@@ -390,7 +394,7 @@ cmd_show() {
     fi
     check_args 2 "$@"
     check_name "$1"
-    check_folder
+    check_folder "$1"
     check_volume "$1-workspace"
     local file
     repo_files
@@ -747,10 +751,10 @@ cmd_push() {
     shift
     check_name "$name"
     if $sandbox; then
-        check_folder sbx
+        check_folder "$name" sbx
         command -v sbx > /dev/null || fail "push --sbx needs sbx (Docker Sandboxes)"
     else
-        check_folder
+        check_folder "$name"
         check_volume "$name-workspace"
     fi
     for ref in "$@"; do
@@ -918,8 +922,7 @@ cmd_sbx_setup() {
     local name=$1 repository=$2 target server url targets=() rule
     check_name "$name"
     command -v sbx > /dev/null || fail "sbx-setup needs sbx (Docker Sandboxes)"
-    cd "$CONFIG_DIR/$name" 2> /dev/null || fail "no host folder $CONFIG_DIR/$name"
-    check_folder sbx
+    check_folder "$name" sbx
     [[ $repository != /* ]] || fail "a sandbox clones the repository itself; give its git URL, not a path on the host"
     target=$(url_target "$repository") || fail "cannot tell the server of $repository (an https or ssh URL with a plain host name)"
     if [[ -s repository && $(< repository) != "$repository" ]]; then
@@ -1016,7 +1019,7 @@ cmd_deploy() {
     check_args 1 "$@"
     local name=$1 dev_kit repository
     check_name "$name"
-    check_folder any
+    check_folder "$name" any
     [[ -s repository ]] || fail "no ./repository here: prepare records it"
     [[ -f etc/deploy.env ]] || fail "no ./etc/deploy.env here (see: dev-kit help deploy)"
     dev_kit=$(command -v dev-kit) || fail "deploy needs the dev-kit command in PATH (see the README)"
