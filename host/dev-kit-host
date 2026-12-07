@@ -10,12 +10,13 @@
 # volume stays without effect), no capabilities (only the one that hands an empty volume to the
 # devcontainer user keeps CAP_CHOWN) and, except for cloning, no network.
 #
-# push --sbx takes the branches and tags from a Docker Sandbox instead (sbx, experimental): git in
-# the sandbox writes them as a bundle, and only its bytes reach the host, into the same kind of
-# throwaway container that takes them over from a volume.
+# push takes the branches and tags from a Docker Sandbox when the host folder is one (sbx,
+# experimental): git in the sandbox writes them as a bundle, and only its bytes reach the host, into
+# the same kind of throwaway container that takes them over from a volume.
 #
 # deploy runs dev-kit deploy on the host, so the webhook secret stays out of the sandbox: it reads
-# only the refs of the recorded repository, fetches no objects and checks out nothing.
+# only the refs of the recorded repository, fetches no objects and checks out nothing. push offers
+# it after it pushed a release.
 set -euo pipefail
 
 # git for the throwaway containers (alpine/git, pinned by digest)
@@ -31,7 +32,7 @@ MAX_BYTES=1048576
 MAX_SECONDS=20
 # A longer difference of a release's devcontainer files is not offered for taking over
 MAX_DIFF_LINES=200
-# push --sbx: where the sandbox <name> has the repository, and the largest bundle taken from it
+# push from a sandbox: where the sandbox <name> has the repository, and the largest bundle taken from it
 SBX_WORKSPACE=/home/agent/workspace
 MAX_BUNDLE_BYTES=536870912
 
@@ -53,7 +54,7 @@ usage() {
 Usage: dev-kit-host prepare <name> <repository>
        dev-kit-host diff <name>
        dev-kit-host show [--raw] <name> devcontainer.json|Dockerfile
-       dev-kit-host push [--yes | --force] [--sbx] <name> <branch or tag>...
+       dev-kit-host push [--yes | --force] [--fork] <name> <branch or tag>...
        dev-kit-host deploy [--fork] <name>
        dev-kit-host sbx-setup <name> <repository>
 
@@ -72,9 +73,14 @@ prepare  Copies ~/.claude/CLAUDE.md to ~/.config/dev-kit/CLAUDE.md, creates ~/.c
 diff     Shows how the repository's files differ from the copies here.
 show     Shows one of the repository's files; with --raw unchanged, to save it into a file
          (never to a terminal).
-push     Pushes branches and tags from the volume to the repository recorded by prepare, after
-         showing what is new and asking (--yes: without asking). The devcontainer itself gets
-         only an agent that can sign, not push; this is the way out. When it pushes a release
+push     Pushes branches and tags from the volume of a devcontainer, or from the Docker Sandbox
+         (experimental) of the same name, to the repository recorded by prepare, after showing
+         what is new and asking (--yes: without asking). Which of the two it is follows from the
+         host folder: .devcontainer/devcontainer.json means the volume <name>-workspace,
+         sbx/sbxenv.yaml the sandbox <name> (the repository in /home/agent/workspace/<name>
+         there; a stopped sandbox is started); a folder with both uses the one that exists. The
+         devcontainer or sandbox itself gets only an agent that can sign, not push; this is the
+         way out. When it pushes a release
          tag (v<x.y.z>), or else main (or master), it also shows how the copies here differ from
          the files there and, after the push, asks whether to take them over (--yes never takes
          them over). Pushing a release tag also pushes the volume's other release tags that the
@@ -83,13 +89,14 @@ push     Pushes branches and tags from the volume to the repository recorded by 
          loses and replaces it only if the repository still has what it showed
          (--force-with-lease). main, master, the repository's default branch and tags are never
          replaced (nothing is when it names no default branch), and --force always asks.
-         --sbx (experimental): from the Docker Sandbox <name> instead of the volume, the
-         repository in /home/agent/workspace/<name> there; a stopped sandbox is started.
-deploy   Runs dev-kit deploy (the command in PATH) on the host with ./etc/deploy.env, for a
-         Docker Sandbox (experimental), which does not get the webhook's secret: deploys the
+         When ./etc/deploy.env exists and a release tag (v<x.y.z>) was pushed (--fork: the branch
+         that is deployed, main or DEPLOY_BRANCH), it asks at the end whether to deploy now, as
+         the command deploy does (--yes never deploys: it names the command instead).
+deploy   Runs dev-kit deploy (the command in PATH) on the host with ./etc/deploy.env, so that
+         a devcontainer or Docker Sandbox (experimental) needs no webhook secret: deploys the
          release on the recorded repository's main (or DEPLOY_BRANCH; --fork: any commit there,
          see dev-kit help deploy). It reads only the refs of the repository, so no object or file
-         of it lands on the host. Push first.
+         of it lands on the host. Push first, or answer yes to the question of push.
 sbx-setup
          (experimental) Sets up the Docker Sandbox <name> from the host folder
          ~/.config/dev-kit/<name>, whose sbx/sbxenv.yaml calls it after the sandbox is created
@@ -153,6 +160,39 @@ check_folder() {
         sbx) fail "$PWD is no host folder of a sandbox (no sbx/sbxenv.yaml)" ;;
         *) fail "$PWD is no host folder of a devcontainer or sandbox (no .devcontainer/devcontainer.json or sbx/sbxenv.yaml)" ;;
     esac
+}
+
+# Where the code of <name> lives, from its host folder (the current directory): in the volume
+# <name>-workspace of a devcontainer (.devcontainer/devcontainer.json) or in the Docker Sandbox
+# <name> (sbx/sbxenv.yaml). A folder with both is the one whose volume or sandbox exists. Sets
+# SOURCE to volume or sandbox.
+SOURCE=""
+detect_source() {
+    local name=$1 volume=false sandbox=false
+    [[ -f .devcontainer/devcontainer.json ]] && volume=true
+    [[ -f sbx/sbxenv.yaml ]] && sandbox=true
+    if $volume && $sandbox; then
+        docker volume inspect "$name-workspace" > /dev/null 2>&1 || volume=false
+        if command -v sbx > /dev/null && sbx --no-input ls -q < /dev/null 2> /dev/null | grep -qxF -- "$name"; then
+            :
+        else
+            sandbox=false
+        fi
+        if $volume && $sandbox; then
+            fail "$PWD has both a devcontainer and a Docker Sandbox, and both the volume $name-workspace and the sandbox $name exist: remove the one you do not use (docker volume rm, sbx env rm)"
+        elif ! $volume && ! $sandbox; then
+            fail "$PWD has a devcontainer and a sandbox folder, but neither the volume $name-workspace nor the sandbox $name exists"
+        fi
+    elif ! $volume && ! $sandbox; then
+        fail "$PWD is no host folder of a devcontainer or sandbox (no .devcontainer/devcontainer.json or sbx/sbxenv.yaml)"
+    fi
+    if $sandbox; then
+        command -v sbx > /dev/null || fail "$name is a Docker Sandbox and push needs sbx for it"
+        SOURCE=sandbox
+    else
+        check_volume "$name-workspace"
+        SOURCE=volume
+    fi
 }
 
 # A throwaway container of the git image: no capabilities, no new privileges, no network unless
@@ -779,7 +819,7 @@ offer_copies() {
     fi
 }
 
-# push --sbx: git in the sandbox $1 writes its branches and tags as a bundle, which lands in the
+# push from a sandbox: git in the sandbox $1 writes its branches and tags as a bundle, which lands in the
 # push volume $2 as /push/source.bundle. Only those bytes come from the sandbox (at most
 # MAX_BUNDLE_BYTES, within 15 minutes, and they must start as a bundle); TAKE_OVER then reads the
 # bundle as it reads a volume. sbx starts the sandbox if it is stopped; it gets no input, and at
@@ -803,12 +843,12 @@ sandbox_bundle() {
 }
 
 cmd_push() {
-    local yes=false force=false sandbox=false
+    local yes=false force=false fork=false
     while [[ ${1:-} == --* ]]; do
         case $1 in
             --yes) yes=true ;;
             --force) force=true ;;
-            --sbx) sandbox=true ;;
+            --fork) fork=true ;;
             *) fail "unknown option $1" ;;
         esac
         shift
@@ -821,13 +861,8 @@ cmd_push() {
     local name=$1 ref
     shift
     check_name "$name"
-    if $sandbox; then
-        check_folder "$name" sbx
-        command -v sbx > /dev/null || fail "push --sbx needs sbx (Docker Sandboxes)"
-    else
-        check_folder "$name"
-        check_volume "$name-workspace"
-    fi
+    check_folder "$name" any
+    detect_source "$name"
     for ref in "$@"; do
         [[ $ref =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ && $ref != *..* && $ref != *.lock && $ref != */ ]] \
             || fail "invalid branch or tag '$ref'"
@@ -848,7 +883,7 @@ cmd_push() {
     docker volume create --label "dev-kit-host.push=$name" "$push" > /dev/null
     PUSH_VOLUME=$push
     own_volume "$push"
-    if $sandbox; then
+    if [[ $SOURCE == sandbox ]]; then
         sandbox_bundle "$name" "$push"
         in_push "$push" "$TAKE_OVER" --network none \
             -e DEV_KIT_SOURCE=/push/source.bundle -e "DEV_KIT_FROM=the sandbox" -- "$@" \
@@ -892,6 +927,42 @@ cmd_push() {
         "${REMOTE_ARGS[@]}" -w /push/repo.git -- "$REMOTE_URL"
 
     offer_copies "$name" "$yes"
+    offer_deploy "$name" "$yes" "$fork" "$@"
+}
+
+# After a push: deploy what was pushed, as the command deploy does. Asks only when there is
+# something to deploy, a release tag (v<x.y.z>) that was pushed (--fork: the branch the stack
+# follows, main unless DEPLOY_BRANCH names another, which is read as data from deploy.env as
+# dev-kit deploy does), and deploy.env exists here. --yes never deploys: it names the command.
+offer_deploy() {
+    local name=$1 yes=$2 fork=$3 ref branch=main deploys=false answer="" option=""
+    shift 3
+    [[ -f etc/deploy.env ]] || return 0
+    if $fork; then
+        option=--fork
+        branch=$(sed -n 's/^DEPLOY_BRANCH=//p' etc/deploy.env | tail -n 1 | tr -d "\"' \r")
+        branch=${branch:-main}
+    fi
+    for ref in "$@"; do
+        if $fork; then
+            [[ $ref == "$branch" ]] && deploys=true
+        else
+            [[ $ref =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] && deploys=true
+        fi
+    done
+    $deploys || return 0
+    if $yes; then
+        echo "dev-kit-host: push --yes never deploys: dev-kit-host deploy${option:+ $option} $name"
+        return
+    fi
+    # What was typed ahead must not answer this question
+    while read -r -s -t 0.2 -n 1 _ < /dev/tty; do :; done
+    read -r -p "Deploy $name now? [y/N] " answer < /dev/tty || :
+    if [[ $answer != [yYjJ] ]]; then
+        echo "dev-kit-host: not deployed; deploy later with: dev-kit-host deploy${option:+ $option} $name"
+        return
+    fi
+    cmd_deploy ${option:+"$option"} "$name"
 }
 
 # Prints host:port of a URL's server, as the sandbox's network policy takes it: https (443), http
@@ -942,8 +1013,8 @@ sbx_claude_note() {
   agent at \`\$SSH_AUTH_SOCK\`, which signs git signatures only.
 - This sandbox cannot push and cannot deploy, whatever the sandbox guidance in ~/.claude/CLAUDE.md
   says about pushing. The user pushes from the host with
-  \`dev-kit-host push --sbx $1 <branch or tag>...\` and deploys with \`dev-kit-host deploy $1\`:
-  name the branches and tags to push.
+  \`dev-kit-host push $1 <branch or tag>...\`, which then offers to deploy (or later with
+  \`dev-kit-host deploy $1\`): name the branches and tags to push.
 - Network access is limited to what the host allowed. When a host is blocked, say which one and
   why it is needed; do not work around the block.
 EOF

@@ -125,11 +125,16 @@ check "push without --yes needs a terminal to ask" asks
 check "push refuses a ref the volume does not have" bash -c '! "$1" push --yes dev-kit-test nothing' _ "$script"
 check "push refuses an invalid ref" bash -c '! "$1" push --yes dev-kit-test ../x' _ "$script"
 
-# push --sbx takes the refs from a bundle that git in the sandbox writes. A stand-in for sbx writes
-# it from the volume; the real sbx is not needed. It fails when told to, and checks how it is called.
+# push takes the refs from a bundle that git in the sandbox writes, when the host folder is a
+# sandbox's. A stand-in for sbx lists the sandbox, writes the bundle from the volume (the real sbx
+# is not needed), fails when told to, and checks how it is called.
 mkdir -p "$tmp/bin"
 cat > "$tmp/bin/sbx" << EOF
 #!/usr/bin/env bash
+if [[ "\$*" == "--no-input ls -q" ]]; then
+    echo dev-kit-test
+    exit 0
+fi
 [[ "\$*" == "--no-input exec --no-progress -w /home/agent/workspace/dev-kit-test dev-kit-test git bundle create - --branches --tags" ]] || exit 9
 [[ ! -f $tmp/sbx-fails ]] || { echo "sandbox gone" >&2; exit 1; }
 exec docker run --rm --network none -v dev-kit-test-workspace:/src:ro -w /src --user 1000:1000 \
@@ -137,37 +142,52 @@ exec docker run --rm --network none -v dev-kit-test-workspace:/src:ro -w /src --
     "$image" bundle create - --branches --tags
 EOF
 chmod +x "$tmp/bin/sbx"
-# push --sbx runs in the host folder of a sandbox, here also that of the devcontainer
+# A host folder with both a devcontainer and a sandbox pushes from the one that exists: here the
+# volume does, and the stand-in lists the sandbox as well
 mkdir -p sbx
 echo 'schemaVersion: "1"' > sbx/sbxenv.yaml
+both_exist() {
+    ! PATH="$tmp/bin:$PATH" "$script" push --yes dev-kit-test main > "$tmp/push.log" 2>&1 \
+        && grep -q 'both the volume dev-kit-test-workspace and the sandbox dev-kit-test exist' "$tmp/push.log"
+}
+check "push refuses a folder whose volume and sandbox both exist" both_exist
+# Without the sandbox listed (no sbx at all) it is the volume's
+volume_wins() {
+    PATH=/usr/bin:/bin "$script" push --yes dev-kit-test main > "$tmp/push.log" 2>&1 \
+        && ! grep -q 'bundle' "$tmp/push.log"
+}
+check "push takes the volume when only it exists, though the folder has sbx/ too" volume_wins
+# The sandbox alone: a folder without devcontainer files
+mv .devcontainer/devcontainer.json "$tmp/devcontainer.json.away"
 in_volume 'git switch -q -c sandboxed && git -c user.name=test -c user.email=test@example.com commit -q --allow-empty -m "sandbox commit" && git switch -q main'
 pushes_sbx() {
-    PATH="$tmp/bin:$PATH" "$script" push --yes --sbx dev-kit-test sandboxed > "$tmp/push.log" 2>&1 || {
+    PATH="$tmp/bin:$PATH" "$script" push --yes dev-kit-test sandboxed > "$tmp/push.log" 2>&1 || {
         cat "$tmp/push.log"
         return 1
     }
     grep -q 'sandbox commit' "$tmp/push.log" \
         && [[ $(git -C "$repo" log -1 --format=%s sandboxed) == "sandbox commit" ]]
 }
-check "push --sbx pushes a branch from the sandbox's bundle" pushes_sbx
-check "push --sbx leaves no volume behind" test -z "$(push_volumes)"
+check "push from a sandbox pushes a branch from the sandbox's bundle" pushes_sbx
+check "push from a sandbox leaves no volume behind" test -z "$(push_volumes)"
 refuses_sbx() {
     touch "$tmp/sbx-fails"
-    ! PATH="$tmp/bin:$PATH" "$script" push --yes --sbx dev-kit-test sandboxed > "$tmp/push.log" 2>&1 \
+    ! PATH="$tmp/bin:$PATH" "$script" push --yes dev-kit-test sandboxed > "$tmp/push.log" 2>&1 \
         && grep -q 'sbx: sandbox gone' "$tmp/push.log" && grep -q 'could not take a bundle' "$tmp/push.log" \
         && test -z "$(push_volumes)"
 }
-check "push --sbx fails when the sandbox gives no bundle" refuses_sbx
+check "push from a sandbox fails when the sandbox gives no bundle" refuses_sbx
 rm -f "$tmp/sbx-fails"
 not_a_bundle() {
-    ! PATH="$tmp/bin-junk:$PATH" "$script" push --yes --sbx dev-kit-test sandboxed > "$tmp/push.log" 2>&1 \
+    ! PATH="$tmp/bin-junk:$PATH" "$script" push --yes dev-kit-test sandboxed > "$tmp/push.log" 2>&1 \
         && grep -q 'could not take a bundle' "$tmp/push.log" && test -z "$(push_volumes)"
 }
 mkdir -p "$tmp/bin-junk"
 printf '#!/bin/sh\nprintf "gitdir: /elsewhere\\n"\n' > "$tmp/bin-junk/sbx"
 chmod +x "$tmp/bin-junk/sbx"
-check "push --sbx refuses what is not a bundle" not_a_bundle
-check "push --sbx refuses a ref the sandbox does not have" bash -c '! PATH="$2:$PATH" "$1" push --yes --sbx dev-kit-test nothing' _ "$script" "$tmp/bin"
+check "push from a sandbox refuses what is not a bundle" not_a_bundle
+check "push from a sandbox refuses a ref the sandbox does not have" bash -c '! PATH="$2:$PATH" "$1" push --yes dev-kit-test nothing' _ "$script" "$tmp/bin"
+mv "$tmp/devcontainer.json.away" .devcontainer/devcontainer.json
 
 # push shows every commit it brings, also those only a tag brings, and the files they change
 commit='git -c user.name=test -c user.email=test@example.com commit -q'
@@ -427,6 +447,32 @@ rm -r sbx/myapp sbx/only-here.yaml
 in_volume "$commit --allow-empty -m 'after the sandbox'"
 "$script" push --yes dev-kit-test main > /dev/null 2>&1
 
+# push offers to deploy what it pushed: --yes names the command instead (the question itself needs
+# a terminal). A release tag asks, a branch does not, --fork asks for the branch the stack follows
+printf 'DEPLOY_WEBHOOK_URL=http://127.0.0.1:9/webhook\nDEPLOY_WEBHOOK_SECRET=s3cret\n' > etc/deploy.env
+in_volume "git switch -q -c offer && $commit --allow-empty -m 'for the deploy offer' && git tag v9.9.50 && git switch -q main"
+offers() {
+    "$script" push --yes dev-kit-test v9.9.50 > "$tmp/push.log" 2>&1 \
+        && grep -qx 'dev-kit-host: push --yes never deploys: dev-kit-host deploy dev-kit-test' "$tmp/push.log"
+}
+check "push of a release names the deploy command with --yes" offers
+no_offer() {
+    in_volume "git branch no-offer" \
+        && "$script" push --yes dev-kit-test no-offer > "$tmp/push.log" 2>&1 \
+        && ! grep -q 'never deploys' "$tmp/push.log"
+}
+check "push of a branch does not offer to deploy" no_offer
+fork_offers() {
+    "$script" push --yes --fork dev-kit-test main > "$tmp/push.log" 2>&1 \
+        && grep -qx 'dev-kit-host: push --yes never deploys: dev-kit-host deploy --fork dev-kit-test' "$tmp/push.log"
+}
+check "push --fork of main names deploy --fork with --yes" fork_offers
+rm etc/deploy.env
+no_offer_without_settings() {
+    "$script" push --yes dev-kit-test v9.9.50 > "$tmp/push.log" 2>&1 && ! grep -q 'never deploys' "$tmp/push.log"
+}
+check "push offers no deploy without ./etc/deploy.env" no_offer_without_settings
+
 # The repository's files change: prepare warns, diff and show escape them
 in_volume 'printf "{ \"runArgs\": [\"--privileged\"] }\n" > .devcontainer/devcontainer.json && echo "LABEL x=y" >> Dockerfile'
 warns() {
@@ -623,7 +669,7 @@ check "sbx-setup denies the claude.ai connectors" grep -qx -- '--no-input policy
 setup_files() {
     [[ $(tar -tf "$tmp/sbx-root.tar" | grep -v '/$' | sort | tr '\n' ' ') == "claude-code/CLAUDE.md claude-code/managed-mcp.json claude-code/managed-settings.json dev-kit/deploy-key dev-kit/known_hosts " ]] \
         && tar -xOf "$tmp/sbx-root.tar" claude-code/CLAUDE.md | grep -qx '# my rules' \
-        && tar -xOf "$tmp/sbx-root.tar" claude-code/CLAUDE.md | grep -q 'dev-kit-host push --sbx dev-kit-setup' \
+        && tar -xOf "$tmp/sbx-root.tar" claude-code/CLAUDE.md | grep -q 'dev-kit-host push dev-kit-setup' \
         && tar -xOf "$tmp/sbx-root.tar" dev-kit/deploy-key | cmp -s - "$setup_dir/etc/deploy-key" \
         && [[ $(cat "$tmp/sbx-identity") == $'Setup Test\nsetup@example.com' ]]
 }
