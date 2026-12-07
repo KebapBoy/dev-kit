@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-07
+
 ### Changed
 
 - Experimental: the kit for Docker Sandboxes (`sbx/dev-kit/`) brings the `dev-kit` command of the 1.2.0 release instead of 1.1.0, so a sandbox has `release`, `job` and the `deploy` that reads only the refs of `origin`.
