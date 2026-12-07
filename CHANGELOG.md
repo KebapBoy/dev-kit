@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-07
+
 ### Added
 
 - Experimental: a kit for [Docker Sandboxes](https://docs.docker.com/ai/sandboxes/) (`sbx/dev-kit/`), which runs Claude Code in a microVM with a network policy instead of a devcontainer. It brings `just` and the `dev-kit` command of the 1.1.0 release and lets git sign commits and tags through your SSH agent. The README ("Docker Sandboxes") shows a project's `sbxenv.yaml`, which loads the kit from a dev-kit release, and what the host needs.
