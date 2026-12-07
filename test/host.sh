@@ -653,7 +653,7 @@ setup() {
     (cd / && PATH="$tmp/bin-setup:$PATH" "$script" sbx-setup "$@") > "$tmp/setup.log" 2>&1
 }
 first_setup() {
-    ! setup dev-kit-setup "$setup_repo" && grep -q 'created etc/deploy-key' "$tmp/setup.log" \
+    ! setup --private dev-kit-setup "$setup_repo" && grep -q 'created etc/deploy-key' "$tmp/setup.log" \
         && grep -q 'add the deploy key shown above' "$tmp/setup.log" && ! grep -q 'exec dev-kit-setup' "$tmp/sbx.log" \
         && grep -qx "$setup_repo" "$setup_dir/repository"
 }
@@ -675,7 +675,7 @@ setup_files() {
 }
 check "sbx-setup hands the sandbox CLAUDE.md, managed files, deploy key and identity, not deploy.env" setup_files
 second_setup() {
-    setup dev-kit-setup "$setup_repo" || {
+    setup --private dev-kit-setup "$setup_repo" || {
         cat "$tmp/setup.log"
         return 1
     }
@@ -699,20 +699,43 @@ check "sbx-setup refuses a host folder without sbx/sbxenv.yaml" \
 # token), only the server's name
 injected() {
     printf '{ "mcpServers": { "notes": { "url": "%s" } } }\n' "$1" > "$HOME/.config/dev-kit/claude-code/managed-mcp.json"
-    ! setup dev-kit-setup "$setup_repo" && grep -q "MCP server 'notes'" "$tmp/setup.log" \
+    ! setup --private dev-kit-setup "$setup_repo" && grep -q "MCP server 'notes'" "$tmp/setup.log" \
         && ! grep -q 'evil' "$tmp/sbx.log" "$tmp/setup.log"
 }
 check "sbx-setup allows only plain host names" injected 'https://mcp.example.com,evil.example.com/mcp'
 before_question_mark() {
     printf '{ "mcpServers": { "notes": { "url": "https://mcp.example.com?@evil.example.com/" } } }\n' \
         > "$HOME/.config/dev-kit/claude-code/managed-mcp.json"
-    setup dev-kit-setup "$setup_repo" && grep -q 'example.com:22,mcp.example.com:443$' "$tmp/sbx.log" \
+    setup --private dev-kit-setup "$setup_repo" && grep -q 'example.com:22,mcp.example.com:443$' "$tmp/sbx.log" \
         && ! grep -q 'evil' "$tmp/sbx.log" "$tmp/setup.log"
 }
 check "sbx-setup takes the host before a ? as curl does" before_question_mark
 check "sbx-setup refuses git's remote helpers" setup_refuses 'cannot tell the server' dev-kit-setup 'ext::sh -c evil'
 check "sbx-setup refuses a repository on another server than recorded" \
     setup_refuses 'records another repository' dev-kit-setup 'https://example.com/me/dev-kit-setup.git'
+# A public repository is read over https, without a deploy key: an ssh URL (the one push uses)
+# becomes the https URL of the same server, the policy allows 443 and not 22, and the sandbox gets
+# no key
+public_dir=$HOME/.config/dev-kit/dev-kit-public
+mkdir -p "$public_dir/sbx"
+echo 'schemaVersion: "1"' > "$public_dir/sbx/sbxenv.yaml"
+public_setup() {
+    setup dev-kit-public git@example.com:me/dev-kit-public.git || {
+        cat "$tmp/setup.log"
+        return 1
+    }
+    [[ ! -e $public_dir/etc/deploy-key ]] \
+        && grep -qx -- '--no-input policy allow network --sandbox dev-kit-public api.anthropic.com:443,platform.claude.com:443,claude.ai:443,downloads.claude.ai:443,example.com:443,mcp.example.com:443' "$tmp/sbx.log" \
+        && grep -q "^--no-input exec dev-kit-public sh -c .* sh /home/agent/workspace/dev-kit-public https://example.com/me/dev-kit-public.git" "$tmp/sbx.log" \
+        && [[ $(tar -tf "$tmp/sbx-root.tar" | grep -v '/$' | sort | tr '\n' ' ') == "claude-code/CLAUDE.md claude-code/managed-mcp.json claude-code/managed-settings.json " ]] \
+        && tar -xOf "$tmp/sbx-root.tar" claude-code/CLAUDE.md | grep -q 'over https without credentials' \
+        && grep -qx 'git@example.com:me/dev-kit-public.git' "$public_dir/repository"
+}
+check "sbx-setup reads a public repository over https, with no deploy key" public_setup
+mkdir -p "$HOME/.config/dev-kit/dev-kit-private/sbx"
+echo 'schemaVersion: "1"' > "$HOME/.config/dev-kit/dev-kit-private/sbx/sbxenv.yaml"
+check "sbx-setup --private needs an ssh URL" \
+    setup_refuses 'needs an ssh URL' --private dev-kit-private https://example.com/me/dev-kit-private.git
 rm "$HOME/.config/dev-kit/claude-code/managed-mcp.json"
 git config --global --unset user.name
 git config --global --unset user.email

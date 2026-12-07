@@ -56,7 +56,7 @@ Usage: dev-kit-host prepare <name> <repository>
        dev-kit-host show [--raw] <name> devcontainer.json|Dockerfile
        dev-kit-host push [--yes | --force] [--fork] <name> <branch or tag>...
        dev-kit-host deploy [--fork] <name>
-       dev-kit-host sbx-setup <name> <repository>
+       dev-kit-host sbx-setup [--private] <name> <repository>
 
 Works in the host folder of <name>, ~/.config/dev-kit/<name>, from wherever it is called. For a
 devcontainer it holds .devcontainer/devcontainer.json and .devcontainer/Dockerfile, copies of the
@@ -105,10 +105,15 @@ sbx-setup
          managed-mcp.json and the VS Code server's download, and denies mcp-proxy.anthropic.com
          (claude.ai connectors). Installs ~/.claude/CLAUDE.md (copied to ~/.config/dev-kit/
          CLAUDE.md) with a note on pushing, the managed settings and MCP servers in
-         /etc/claude-code, and for an SSH repository the deploy key (created as by prepare) and
-         host keys in /etc/dev-kit, which git uses for fetching; sets git's user.name and
-         user.email from your git configuration. Records <repository> in ./repository, clones it
-         to /home/agent/workspace/<name> unless it is there, and makes the sandbox detached.
+         /etc/claude-code; sets git's user.name and user.email from your git configuration.
+         Records <repository> in ./repository (the URL push uses, ssh is fine), clones it to
+         /home/agent/workspace/<name> unless it is there, and makes the sandbox detached.
+         The sandbox reads the repository without credentials, over https (an ssh URL is turned
+         into the https URL of the same server): for a public repository. --private is for a
+         private one: the sandbox then fetches over ssh with the read-only deploy key (created as
+         by prepare: add it to the repository, then run again) and the host keys in /etc/dev-kit,
+         and the policy allows the server's ssh port instead of https. <repository> must be an
+         ssh URL then.
 
 The repository's counterparts of the two copies are .devcontainer/devcontainer.json and the
 Dockerfile in its root. A fork, whose upstream has the Dockerfile in the root, keeps its own as
@@ -989,6 +994,26 @@ url_target() {
     echo "$target"
 }
 
+# The https URL of the repository on the same server, for a sandbox that reads a public repository
+# without credentials: https and http URLs stay, an ssh URL (ssh://[user@]host[:port]/path or
+# [user@]host:path) is turned into https://host/path. Fails for anything else.
+https_url() {
+    local host path
+    if [[ $1 =~ ^https?:// ]]; then
+        echo "$1"
+        return
+    elif [[ $1 =~ ^(git\+)?ssh(\+git)?://([^@/]+@)?([^:/]+)(:[0-9]+)?/(.+)$ ]]; then
+        host=${BASH_REMATCH[4]}
+        path=${BASH_REMATCH[6]}
+    elif [[ $1 != *://* && $1 =~ ^([^@/:]+@)?([^:/]+):(.+)$ ]]; then
+        host=${BASH_REMATCH[2]}
+        path=${BASH_REMATCH[3]}
+    else
+        return 1
+    fi
+    echo "https://$host/${path#/}"
+}
+
 # sbx-setup: what every sandbox may reach besides the allow lists of its kits and the project's own
 # hosts: Claude Code's sign-in and downloads, and the VS Code server's download (GET only, those
 # paths only). claude.ai connectors (mcp-proxy) are denied: they reach whatever the account has
@@ -1003,14 +1028,15 @@ SBX_DENIED=(mcp-proxy.anthropic.com:443)
 # What the sandbox's Claude Code reads after your CLAUDE.md: the sandbox's own guidance in
 # ~/.claude/CLAUDE.md tells the agent to push from the sandbox, which it cannot
 sbx_claude_note() {
+    local fetch="over https without credentials"
+    ! $2 || fetch="over ssh with a deploy key that can only read"
     cat << EOF
 
 
 # This Docker Sandbox (dev-kit)
 
-- The repository is in \`$SBX_WORKSPACE/$1\`. git fetches it read-only (over ssh with a deploy key
-  that can only read, over https without credentials), and signs commits and tags through the
-  agent at \`\$SSH_AUTH_SOCK\`, which signs git signatures only.
+- The repository is in \`$SBX_WORKSPACE/$1\`. git fetches it read-only ($fetch), and signs commits
+  and tags through the agent at \`\$SSH_AUTH_SOCK\`, which signs git signatures only.
 - This sandbox cannot push and cannot deploy, whatever the sandbox guidance in ~/.claude/CLAUDE.md
   says about pushing. The user pushes from the host with
   \`dev-kit-host push $1 <branch or tag>...\`, which then offers to deploy (or later with
@@ -1057,11 +1083,17 @@ sandbox_output() {
 # in the host folder ~/.config/dev-kit/<name>/sbx/; can be run again on the same sandbox. Everything
 # that belongs to this host and not to the repository comes from here: the network allowed to every
 # sandbox and to the MCP servers of ~/.config/dev-kit/claude-code/managed-mcp.json, your CLAUDE.md
-# and managed settings, the deploy key, git's identity (from your git configuration). Then it
-# clones the repository in the sandbox and makes the sandbox detached.
+# and managed settings, git's identity (from your git configuration), and for a private repository
+# (--private) the deploy key. Then it clones the repository in the sandbox, over https without
+# credentials or, for --private, over ssh with the deploy key, and makes the sandbox detached.
 cmd_sbx_setup() {
+    local private=false
+    if [[ ${1:-} == --private ]]; then
+        private=true
+        shift
+    fi
     check_args 2 "$@"
-    local name=$1 repository=$2 target server url targets=() rule
+    local name=$1 repository=$2 clone_url=$2 target server url targets=() rule
     check_name "$name"
     command -v sbx > /dev/null || fail "sbx-setup needs sbx (Docker Sandboxes)"
     check_folder "$name" sbx
@@ -1070,14 +1102,23 @@ cmd_sbx_setup() {
     if [[ -s repository && $(< repository) != "$repository" ]]; then
         fail "./repository records another repository than $repository; delete ./repository if it moved"
     fi
+    if $private; then
+        [[ -n $(ssh_host "$repository") ]] \
+            || fail "--private needs an ssh URL: only the deploy key lets the sandbox read a private repository"
+    else
+        clone_url=$(https_url "$repository") || fail "cannot tell the https URL of $repository"
+        target=$(url_target "$clone_url") || fail "cannot tell the server of $clone_url (an https or ssh URL with a plain host name)"
+    fi
     printf '%s\n' "$repository" > repository
     mkdir -p "$CONFIG_DIR/claude-code" etc
     if [[ -f ~/.claude/CLAUDE.md ]]; then
         cp ~/.claude/CLAUDE.md "$CONFIG_DIR/CLAUDE.md"
     fi
-    deploy_key "$name" "$repository"
-    if [[ -n $(ssh_host "$repository") && ! -s etc/known_hosts ]]; then
-        fail "no host key of the server of $repository in ~/.ssh/known_hosts; connect once with ssh to trust it, then run sbx-setup again"
+    if $private; then
+        deploy_key "$name" "$repository"
+        if [[ ! -s etc/known_hosts ]]; then
+            fail "no host key of the server of $repository in ~/.ssh/known_hosts; connect once with ssh to trust it, then run sbx-setup again"
+        fi
     fi
 
     # The network: Claude Code, the repository's server, the MCP servers, VS Code; mcp-proxy denied
@@ -1113,16 +1154,16 @@ cmd_sbx_setup() {
     local stage=$WORK_DIR/sbx file
     mkdir -p "$stage/claude-code" "$stage/dev-kit"
     { cat "$CONFIG_DIR/CLAUDE.md" 2> /dev/null || :; } > "$stage/claude-code/CLAUDE.md"
-    sbx_claude_note "$name" >> "$stage/claude-code/CLAUDE.md"
+    sbx_claude_note "$name" "$private" >> "$stage/claude-code/CLAUDE.md"
     for file in managed-settings.json managed-mcp.json; do
         if [[ -f $CONFIG_DIR/claude-code/$file ]]; then
             cp "$CONFIG_DIR/claude-code/$file" "$stage/claude-code/$file"
         fi
     done
-    if [[ -f etc/deploy-key ]]; then
+    if $private; then
         cp etc/deploy-key etc/known_hosts "$stage/dev-kit/"
     fi
-    echo "dev-kit-host: installing Claude Code's managed files, the deploy key and git's identity in the sandbox $name"
+    echo "dev-kit-host: installing Claude Code's managed files, git's identity$($private && echo ' and the deploy key') in the sandbox $name"
     if ! tar -C "$stage" -cf - claude-code dev-kit \
         | timeout 300 sbx --no-input exec -i -u root "$name" sh -c "$SBX_INSTALL" sh \
             "$(git config --global user.name || :)" "$(git config --global user.email || :)" 2>&1 \
@@ -1132,13 +1173,13 @@ cmd_sbx_setup() {
     rm -rf "$stage"
 
     if $DEPLOY_KEY_CREATED; then
-        fail "add the deploy key shown above to the repository, then run again: dev-kit-host sbx-setup $name $repository"
+        fail "add the deploy key shown above to the repository, then run again: dev-kit-host sbx-setup --private $name $repository"
     fi
-    echo "dev-kit-host: cloning $repository into $SBX_WORKSPACE/$name in the sandbox $name (unless it is there)"
+    echo "dev-kit-host: cloning $clone_url into $SBX_WORKSPACE/$name in the sandbox $name (unless it is there)"
     # shellcheck disable=SC2016 # runs in the sandbox
     if ! timeout 900 sbx --no-input exec "$name" sh -c 'test -d "$1/.git" || git clone --quiet -- "$2" "$1"' sh \
-        "$SBX_WORKSPACE/$name" "$repository" < /dev/null 2>&1 | sandbox_output; then
-        fail "could not clone $repository in the sandbox $name"
+        "$SBX_WORKSPACE/$name" "$clone_url" < /dev/null 2>&1 | sandbox_output; then
+        fail "could not clone $clone_url in the sandbox $name"
     fi
     # Detached, sbx does not stop the sandbox 30 seconds after its last session (and with it a
     # Claude Code still at work); only sbx stop does. --name attaches to a running sandbox without
