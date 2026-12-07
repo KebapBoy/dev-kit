@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Experimental: the kit for Docker Sandboxes (`sbx/dev-kit/`) brings the `dev-kit` command of the 1.2.0 release instead of 1.1.0, so a sandbox has `release`, `job` and the `deploy` that reads only the refs of `origin`.
 - Experimental: `dev-kit-host sbx-setup` no longer gives every sandbox a deploy key. The sandbox reads the repository over https without credentials, which is all a public repository needs: an ssh URL (the one `push` uses) is turned into the https URL of the same server, the policy allows the server's port 443 and not 22, and no key is created or installed. For a private repository add `--private`: it works as before (read-only deploy key and host keys in `/etc/dev-kit`, ssh to port 22) and needs an ssh URL. A sandbox that has the key and the rule from an earlier run keeps them until you remove them (`sbx policy rm network`, and `rm /etc/dev-kit/deploy-key` in the sandbox as root).
 
 ## [1.2.0] - 2026-12-07

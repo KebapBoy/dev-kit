@@ -4,8 +4,8 @@
 # is cloned by its tag and checked against its commit; just is checked against its checksum.
 FROM alpine/git:v2.52.0@sha256:4a0e72d49596a1f5d3701aeedafdadc5c0da4062be4657c7bdc4017387f591cc AS build
 ARG TARGETARCH
-ARG DEV_KIT_VERSION=1.1.0
-ARG DEV_KIT_COMMIT=9661b3886a71679d69252ae802c3001ac6135714
+ARG DEV_KIT_VERSION=1.2.0
+ARG DEV_KIT_COMMIT=c23a337a69abcd348c6ea74f37b76c74dae13c2c
 ARG JUST_VERSION=1.59.0
 RUN git clone --quiet --depth 1 --branch "v$DEV_KIT_VERSION" https://github.com/KebapBoy/dev-kit.git /dev-kit \
     && test "$(git -C /dev-kit rev-parse HEAD)" = "$DEV_KIT_COMMIT" \
