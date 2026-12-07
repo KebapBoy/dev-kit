@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Experimental: the README's example `sbxenv.yaml` gives the kit's git source as `git+https://github.com/KebapBoy/dev-kit.git#ref=v1.3.0&dir=sbx/dev-kit`. sbx 0.55 reads `ref` and `dir` only from the fragment: with the former `?ref=v1.2.0#dir=sbx/dev-kit` it takes `?ref=…` for part of the URL, and creating the sandbox fails at cloning the kit (`… info/refs not valid: is this a git repository?`). Sandboxes that already exist keep working; change the line in the host's copy (`~/.config/dev-kit/<repository>/sbx/sbxenv.yaml`) and in the repository's `sbx/` before you create one again.
+
 ## [1.3.0] - 2026-12-07
 
 ### Changed

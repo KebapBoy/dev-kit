@@ -278,7 +278,7 @@ name: myapp
 agent: claude
 args:
     devKit:
-        default: git+https://github.com/KebapBoy/dev-kit.git?ref=v1.2.0#dir=sbx/dev-kit
+        default: git+https://github.com/KebapBoy/dev-kit.git#ref=v1.3.0&dir=sbx/dev-kit
         description: The dev-kit kit
 kits:
     - ${{ env.args.devKit }}
