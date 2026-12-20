@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-20
+
 ### Added
 
 - `dev-kit statusline`: a status line for Claude Code with the model, the context window and the usage of the 5-hour and 7-day limits, the same in every devcontainer, Docker Sandbox and on the host. Set it with `"statusLine": {"type": "command", "command": "dev-kit statusline"}` in the managed settings (`~/.config/dev-kit/claude-code/managed-settings.json`, now part of the example); a Docker Sandbox, whose own status line prints nothing in the terminal, needs the Docker Sandboxes kit of this release for the command.
