@@ -18,13 +18,29 @@ sudo apt-get install -y -q "$tmp/$deb"
 rm -rf "$tmp"
 docker info --format '{{json .Runtimes}}' | grep -q sysbox-runc
 # The runtime is registered before the daemons are up: a container started right away can fail with
-# "failed to get sysbox-fs mountpoint". Wait for both services and the socket of sysbox-fs.
-for _ in $(seq 1 30); do
-    if sudo systemctl is-active --quiet sysbox-mgr sysbox-fs && [ -S /run/sysbox/sysfs.sock ]; then
-        exit 0
+# "failed to get sysbox-fs mountpoint". Wait for both services and the socket of sysbox-fs, restart
+# them once if they do not come up, and say why in a workflow annotation (the logs of a run need a
+# login, annotations do not) if they still do not.
+sysbox_up() {
+    sudo systemctl is-active --quiet sysbox-mgr sysbox-fs && [ -S /run/sysbox/sysfs.sock ]
+}
+wait_for_sysbox() {
+    for _ in $(seq 1 30); do
+        if sysbox_up; then
+            return 0
+        fi
+        sleep 1
+    done
+    return 1
+}
+if ! wait_for_sysbox; then
+    echo "install-sysbox: sysbox is not running after 30 seconds, restarting it" >&2
+    sudo systemctl restart sysbox || true
+    if ! wait_for_sysbox; then
+        status=$(sudo systemctl status --no-pager sysbox-mgr sysbox-fs 2>&1 | tail -n 20 | tr '\n' '|' || true)
+        sock=$(find /run/sysbox -maxdepth 1 2>&1 | tr '\n' '|' || true)
+        echo "::error title=Sysbox is not running::$status socket: $sock"
+        echo "install-sysbox: sysbox-mgr and sysbox-fs are not running" >&2
+        exit 1
     fi
-    sleep 1
-done
-echo "install-sysbox: sysbox-mgr and sysbox-fs are not running after 30 seconds" >&2
-sudo systemctl status --no-pager sysbox-mgr sysbox-fs >&2 || true
-exit 1
+fi
