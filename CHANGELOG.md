@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Experimental: the kit for Docker Sandboxes (`sbx/dev-kit/`) brings the `dev-kit` command of the 1.4.0 release instead of 1.2.0, so a sandbox has `dev-kit statusline` for the status line set in the managed settings.
+
 ## [1.4.0] - 2026-12-20
 
 ### Added
