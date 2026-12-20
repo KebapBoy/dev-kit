@@ -17,3 +17,14 @@ sudo apt-get update -q
 sudo apt-get install -y -q "$tmp/$deb"
 rm -rf "$tmp"
 docker info --format '{{json .Runtimes}}' | grep -q sysbox-runc
+# The runtime is registered before the daemons are up: a container started right away can fail with
+# "failed to get sysbox-fs mountpoint". Wait for both services and the socket of sysbox-fs.
+for _ in $(seq 1 30); do
+    if sudo systemctl is-active --quiet sysbox-mgr sysbox-fs && [ -S /run/sysbox/sysfs.sock ]; then
+        exit 0
+    fi
+    sleep 1
+done
+echo "install-sysbox: sysbox-mgr and sysbox-fs are not running after 30 seconds" >&2
+sudo systemctl status --no-pager sysbox-mgr sysbox-fs >&2 || true
+exit 1
