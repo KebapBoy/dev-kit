@@ -38,14 +38,14 @@ check-examples:
 # (see AGENTS.md, "Development")
 test: test-commands test-host test-feature
 
-# Test the commands (release, deploy, fork-sync, job) once, in a container with node and npm, about
+# Test the commands (release, deploy, fork-sync, job, statusline) once, in a container with node and npm, about
 # a minute; the image dev-kit-test-commands stays for the next run
 test-commands:
     #!/usr/bin/env bash
     set -euo pipefail
     docker build --quiet --tag dev-kit-test-commands - > /dev/null << 'EOF'
     FROM {{ node_image }}
-    RUN apt-get update && apt-get install -y --no-install-recommends git openssl \
+    RUN apt-get update && apt-get install -y --no-install-recommends git jq openssl \
         && rm -rf /var/lib/apt/lists/*
     EOF
     docker run --rm --network none -v "$PWD:/repo:ro" dev-kit-test-commands bash /repo/test/commands.sh

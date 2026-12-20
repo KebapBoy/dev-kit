@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `dev-kit statusline`: a status line for Claude Code with the model, the context window and the usage of the 5-hour and 7-day limits, the same in every devcontainer, Docker Sandbox and on the host. Set it with `"statusLine": {"type": "command", "command": "dev-kit statusline"}` in the managed settings (`~/.config/dev-kit/claude-code/managed-settings.json`, now part of the example); a Docker Sandbox, whose own status line prints nothing in the terminal, needs the Docker Sandboxes kit of this release for the command.
+
 ### Fixed
 
 - Experimental: the README's example `sbxenv.yaml` gives the kit's git source as `git+https://github.com/KebapBoy/dev-kit.git#ref=v1.3.0&dir=sbx/dev-kit`. sbx 0.55 reads `ref` and `dir` only from the fragment: with the former `?ref=v1.2.0#dir=sbx/dev-kit` it takes `?ref=…` for part of the URL, and creating the sandbox fails at cloning the kit (`… info/refs not valid: is this a git repository?`). Sandboxes that already exist keep working; change the line in the host's copy (`~/.config/dev-kit/<repository>/sbx/sbxenv.yaml`) and in the repository's `sbx/` before you create one again.

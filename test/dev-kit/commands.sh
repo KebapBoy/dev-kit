@@ -561,6 +561,22 @@ test_job_refuses() {
         && ! dev-kit job wait "test-$$-missing" --max x 2> /dev/null
 }
 
+test_statusline() {
+    local out
+    out=$(printf '%s' '{"model":{"display_name":"Sonnet"},"context_window":{"used_percentage":12.4},"rate_limits":{"five_hour":{"used_percentage":33.6},"seven_day":{"used_percentage":8}}}' \
+        | dev-kit statusline) || return 1
+    [[ "$out" == "Sonnet | ctx: 12% | 5h used: 34% | 7d used: 8%" ]] || return 1
+    # what the session does not have is left out
+    out=$(printf '%s' '{"model":{"display_name":"Sonnet"},"context_window":{"used_percentage":"x"}}' | dev-kit statusline) || return 1
+    [[ "$out" == "Sonnet" ]] || return 1
+    # no JSON is no error and no output
+    out=$(printf 'not json' | dev-kit statusline) || return 1
+    [[ -z "$out" ]] || return 1
+    # control characters of the model's name never reach the terminal
+    out=$(printf '%s' '{"model":{"display_name":"a\u001b[31mb"}}' | dev-kit statusline) || return 1
+    [[ "$out" == 'a?[31mb' ]] && ! dev-kit statusline --bad 2> /dev/null
+}
+
 check "release: VERSION, changelog, commit and tag" test_release_version_file
 check "release: pyproject.toml without uv" test_release_pyproject
 check "release: pyproject.toml with CRLF and a comment after [project]" test_release_pyproject_crlf
@@ -587,3 +603,4 @@ check "job: stop ends the whole process group" test_job_stop
 check "job: refuses bad names and unknown jobs" test_job_refuses
 check "job: a stale pid file never stops an unrelated process" test_job_stale_pid
 check "job: no control characters from the log reach the terminal" test_job_control_characters
+check "statusline: model, context and rate limits from the session JSON" test_statusline

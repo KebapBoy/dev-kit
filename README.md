@@ -44,7 +44,7 @@ The volume is separate from `~/.claude` on the host on purpose: tokens that Clau
 Claude Code also reads managed settings from `/etc/claude-code/`: they win over the settings in the volume and in a repository, and nothing in Claude Code can change them. Keep them on the host, outside of git, in `~/.config/dev-kit/claude-code/`; every devcontainer mounts that directory read-only at `/etc/claude-code` (see below). Examples: [config.example/claude-code/](config.example/claude-code/).
 
 - `managed-mcp.json`: the MCP servers of every devcontainer. While it exists, Claude Code uses only these: no server can be added in the volume or by a repository. Sign in to a server with OAuth once, with `/mcp` in any devcontainer; the token stays in the volume.
-- `managed-settings.json`: policies, e.g. `allowManagedHooksOnly` (hooks from the volume or a repository do not run) and `disableClaudeAiConnectors` (the connectors of your claude.ai account stay out of devcontainers). Settings that should be the same in every devcontainer belong here too, such as how long the prompt cache lives (`promptCacheTtl`, `subagentPromptCacheTtl`, see [Long commands and the prompt cache](#long-commands-and-the-prompt-cache)): the settings of Claude Code on the host do not reach the volume.
+- `managed-settings.json`: policies, e.g. `allowManagedHooksOnly` (hooks from the volume or a repository do not run) and `disableClaudeAiConnectors` (the connectors of your claude.ai account stay out of devcontainers). Settings that should be the same in every devcontainer belong here too, such as the status line (`"statusLine": {"type": "command", "command": "dev-kit statusline"}`, see [The status line](#the-status-line)) and how long the prompt cache lives (`promptCacheTtl`, `subagentPromptCacheTtl`, see [Long commands and the prompt cache](#long-commands-and-the-prompt-cache)): the settings of Claude Code on the host do not reach the volume.
 
 Which servers you use and where they are stays on your host.
 
@@ -227,6 +227,18 @@ result: conflicts
 A fork gets a devcontainer like your own repositories (code in the volume, configuration on the host), because code from upstream is the most foreign code there is. Its files live next to upstream's, where a merge cannot conflict with them: `.devcontainer/devcontainer.json` and, if upstream's Dockerfile has no stage `dev`, a `.devcontainer/Dockerfile` of the fork's own; if upstream has a devcontainer of its own, both go to `.devcontainer/fork/`. `dev-kit-host diff`, `show` and the warning of `prepare` then compare the host's copies with these files instead of the `Dockerfile` in the root. Which of the three layouts a repository has, `prepare` records in the host folder in `layout` (`root`, `devcontainer` or `fork`), like the repository in `repository`: if the repository later changes it, `prepare` refuses to start the container until you have read what changed and deleted `layout`, so code in the container cannot hide a change by adding files. `show` names the file it reads.
 
 The merge is tried in memory (`git merge-tree`, git 2.38 or newer). `--to v2.4.0` tries a release instead of the branch, `--branch` picks another upstream branch. What upstream wrote (commit subjects, tag names) is shown without control characters, and the upstream URL without credentials. The last line is `result: up-to-date`, `result: clean` or `result: conflicts`.
+
+### The status line
+
+`dev-kit statusline` is a status line for Claude Code that looks the same in every devcontainer, every Docker Sandbox and on the host: model, how full the context window is and how much of the 5-hour and 7-day limits is used, for example `Sonnet | ctx: 12% | 5h used: 34% | 7d used: 8%`. Parts the session does not have are left out; without JSON or `jq` it prints nothing and never fails.
+
+Set it once in the host's managed settings (`~/.config/dev-kit/claude-code/managed-settings.json`, see [Managed settings from the host](#managed-settings-from-the-host)), so that it also replaces the status line a Docker Sandbox sets for its desktop app:
+
+```json
+"statusLine": { "type": "command", "command": "dev-kit statusline" }
+```
+
+On the host, use the same command in `~/.claude/settings.json`.
 
 ### Long commands and the prompt cache
 

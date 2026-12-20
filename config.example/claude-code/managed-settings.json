@@ -1,6 +1,10 @@
 {
     "allowManagedHooksOnly": true,
     "disableClaudeAiConnectors": true,
+    "statusLine": {
+        "type": "command",
+        "command": "dev-kit statusline"
+    },
     "promptCacheTtl": "1h",
     "subagentPromptCacheTtl": "5m"
 }
